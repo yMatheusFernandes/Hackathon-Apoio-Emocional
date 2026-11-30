@@ -298,6 +298,10 @@
         </button>
       </div>
       <p id="home-stats" style="margin-top: 18px; font-size: 0.86rem; color: var(--muted);"></p>
+      <p style="margin-top: 6px; font-size: 0.82rem; color: var(--muted);">
+        <a href="/api/sessions/export" style="color: var(--primary); font-weight: 600;">Baixar resumo anônimo em JSON</a>
+        (apenas métricas sem mensagens ou dados pessoais)
+      </p>
     </section>
 
     <!-- TELA 2: FILA DE PAREAMENTO -->
@@ -383,8 +387,9 @@
       try {
         const res = await fetch("/api/health");
         const data = await res.json();
+        const totalSessions = data.stats ? data.stats.total_sessions : 0;
         document.getElementById("home-stats").textContent =
-          `Na fila agora — Estudantes: ${data.queue.waiting_students} | Ouvintes: ${data.queue.waiting_listeners}`;
+          `Na fila agora — Estudantes: ${data.queue.waiting_students} | Ouvintes: ${data.queue.waiting_listeners} • Sessões encerradas registradas: ${totalSessions}`;
       } catch (_) {}
     }
 
@@ -562,9 +567,13 @@
       });
       const data = await res.json();
       if (res.ok) {
+        const summaryInfo = data.summary
+          ? ` Resumo anônimo gravado no banco leve (ID ${data.summary.summary_id}, duração ${data.summary.duration_seconds.toFixed(1)}s).`
+          : "";
         finishEndedScreen(
           `Histórico apagado com sucesso (${data.purged_messages} mensagem(ns) removida(s); ` +
-          `${data.remaining_messages} restante(s) no armazenamento temporário) e chave criptográfica destruída.`
+          `${data.remaining_messages} restante(s) no armazenamento temporário) e chave criptográfica destruída.` +
+          summaryInfo
         );
       } else {
         finishEndedScreen("Sessão encerrada e histórico descartado.");

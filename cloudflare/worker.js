@@ -1,0 +1,905 @@
+/**
+ * Cloudflare Worker + D1 (SQLite na borda) para a Rede Anônima de Apoio Emocional.
+ *
+ * Implementa a mesma API HTTP JSON do servidor Python local:
+ * - Fila FIFO e pareamento anônimo entre Estudante e Ouvinte no D1
+ * - Criptografia AES-256-GCM por sessão via Web Crypto API
+ * - Moderação automatizada (bloqueio de abuso e alerta CVV 188 / cvv.org.br)
+ * - Descarte completo das mensagens e chave ao encerrar, gravando apenas
+ *   um resumo anônimo no D1 (e snapshot JSON opcional em R2 + /api/sessions/export)
+ */
+
+const CVV_ALERT_MESSAGE =
+  "Você não está sozinho(a). Se estiver passando por uma crise ou pensando em se machucar, " +
+  "procure apoio profissional imediatamente: CVV (Centro de Valorização da Vida) — " +
+  "ligue 188 (ligação gratuita, 24 horas) ou acesse o chat em cvv.org.br.";
+
+const ABUSE_BLOCK_MESSAGE =
+  "Mensagem bloqueada pela moderação: este espaço é para acolhimento seguro e respeitoso. " +
+  "Ofensas, xingamentos ou discurso de ódio não são permitidos.";
+
+const LEET_MAP = {
+  "@": "a",
+  "4": "a",
+  "3": "e",
+  "1": "i",
+  "0": "o",
+  "5": "s",
+  "$": "s",
+  "7": "t",
+};
+
+const RISK_PATTERNS = [
+  /\bsuicid\w*\b/,
+  /\bme\s+matar\b/,
+  /\bquero\s+morrer\b/,
+  /\bvou\s+morrer\b/,
+  /\bdesejo\s+morrer\b/,
+  /\btirar\s+(?:a\s+)?minha\s+vida\b/,
+  /\bacabar\s+com\s+(?:a\s+minha\s+vida|tudo)\b/,
+  /\bnao\s+quero\s+mais\s+viver\b/,
+  /\bnao\s+agu[e]?nto\s+mais\s+viver\b/,
+  /\bdesistir\s+de\s+viver\b/,
+  /\bautomutil\w*\b/,
+  /\bme\s+cortar\b/,
+  /\bme\s+machucar\b/,
+  /\bme\s+ferir\b/,
+  /\bmorrer\s+logo\b/,
+  /\bmelhor\s+estar\s+mort[oa]\b/,
+  /\bsem\s+vontade\s+de\s+viver\b/,
+];
+
+const ABUSE_PATTERNS = [
+  /\bidi[o]ta\w*\b/,
+  /\bimbecil\w*\b/,
+  /\bburr[oa]s?\b/,
+  /\botari[oa]s?\b/,
+  /\bbabaca\w*\b/,
+  /\barrombad[oa]s?\b/,
+  /\bfilh[oa]\s+da\s+puta\b/,
+  /\bfdps?\b/,
+  /\bputa\w*\b/,
+  /\bvagabund[oa]s?\b/,
+  /\bdesgracad[oa]s?\b/,
+  /\bmerda\b/,
+  /\bporra\b/,
+  /\bcaralho\b/,
+  /\bcuzao\b/,
+  /\bviado\w*\b/,
+  /\bbicha\w*\b/,
+  /\bsapatao\b/,
+  /\bpreto\s+imundo\b/,
+  /\bmacaco\b/,
+  /\bretardad[oa]s?\b/,
+  /\baleijad[oa]s?\b/,
+  /\bse\s+mata\b/,
+  /\bvai\s+morrer\b/,
+  /\bte\s+odeio\b/,
+  /\binutil\b/,
+  /\blixo\s+humano\b/,
+  /\bvoce\s+e\s+um\s+lixo\b/,
+];
+
+const CIPHER_BACKEND = "webcrypto-aes-256-gcm";
+const STALE_WAITING_SECONDS = 2 * 60 * 60;
+
+function jsonResponse(payload, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...extraHeaders,
+    },
+  });
+}
+
+function isoUtc(epochSeconds) {
+  return new Date(epochSeconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(encoded) {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function sha256Hex(text) {
+  const data = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function generateParticipant(rawRole) {
+  const role = String(rawRole || "").trim().toLowerCase();
+  if (role !== "estudante" && role !== "ouvinte") {
+    throw new Error("INVALID_ROLE");
+  }
+  const userId = crypto.randomUUID().replaceAll("-", "");
+  const digest = await sha256Hex(userId);
+  const prefix = role === "estudante" ? "EST" : "OUV";
+  return {
+    user_id: userId,
+    alias: `${prefix}-${digest.slice(0, 6).toUpperCase()}`,
+    role,
+  };
+}
+
+function generateSessionKeyB64() {
+  const keyBytes = crypto.getRandomValues(new Uint8Array(32));
+  return bytesToBase64(keyBytes);
+}
+
+async function importAesKey(keyB64) {
+  const raw = base64ToBytes(keyB64);
+  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+
+async function encryptText(keyB64, plaintext) {
+  const key = await importAesKey(keyB64);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(plaintext);
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    encoded
+  );
+  return `v1:${bytesToBase64(iv)}.${bytesToBase64(new Uint8Array(encrypted))}`;
+}
+
+async function decryptText(keyB64, token) {
+  if (!token.startsWith("v1:") || !token.includes(".")) {
+    throw new Error("Token criptográfico inválido.");
+  }
+  const body = token.slice(3);
+  const [ivB64, cipherB64] = body.split(".", 2);
+  const key = await importAesKey(keyB64);
+  const iv = base64ToBytes(ivB64);
+  const ciphertext = base64ToBytes(cipherB64);
+  const decrypted = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv },
+    key,
+    ciphertext
+  );
+  return new TextDecoder().decode(decrypted);
+}
+
+function normalizeText(text) {
+  const withoutAccents = text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  const tokens = withoutAccents.split(/\s+/).filter(Boolean).map((token) => {
+    if (/[a-z]/.test(token)) {
+      return token
+        .split("")
+        .map((ch) => LEET_MAP[ch] ?? ch)
+        .join("");
+    }
+    return token;
+  });
+
+  return tokens
+    .join(" ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function moderateMessage(text) {
+  const stripped = String(text || "").trim();
+  if (!stripped) {
+    return {
+      allowed: false,
+      abuse_detected: false,
+      risk_detected: false,
+      feedback_message: "Digite uma mensagem antes de enviar.",
+      risk_alert_message: null,
+    };
+  }
+
+  const normalized = normalizeText(stripped);
+  const abuseHit = ABUSE_PATTERNS.some((pattern) => pattern.test(normalized));
+  const riskHit = RISK_PATTERNS.some((pattern) => pattern.test(normalized));
+
+  if (abuseHit) {
+    return {
+      allowed: false,
+      abuse_detected: true,
+      risk_detected: riskHit,
+      feedback_message: ABUSE_BLOCK_MESSAGE,
+      risk_alert_message: riskHit ? CVV_ALERT_MESSAGE : null,
+    };
+  }
+
+  if (riskHit) {
+    return {
+      allowed: true,
+      abuse_detected: false,
+      risk_detected: true,
+      feedback_message: null,
+      risk_alert_message: CVV_ALERT_MESSAGE,
+    };
+  }
+
+  return {
+    allowed: true,
+    abuse_detected: false,
+    risk_detected: false,
+    feedback_message: null,
+    risk_alert_message: null,
+  };
+}
+
+async function readJsonBody(request) {
+  const raw = await request.text();
+  if (!raw || raw.length > 65_536) {
+    throw new Error("Corpo da requisição vazio ou acima do limite permitido.");
+  }
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("JSON deve ser um objeto.");
+  }
+  return parsed;
+}
+
+async function getQueueStats(db) {
+  const rows = await db
+    .prepare(
+      `SELECT role, COUNT(*) AS total
+       FROM participants
+       WHERE status = 'waiting'
+       GROUP BY role`
+    )
+    .all();
+
+  let waitingStudents = 0;
+  let waitingListeners = 0;
+  for (const row of rows.results || []) {
+    if (row.role === "estudante") waitingStudents = Number(row.total || 0);
+    if (row.role === "ouvinte") waitingListeners = Number(row.total || 0);
+  }
+  return {
+    waiting_students: waitingStudents,
+    waiting_listeners: waitingListeners,
+  };
+}
+
+async function getFeedbackSummary(db) {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS total, COALESCE(SUM(helped), 0) AS helped_yes
+       FROM anonymous_feedback`
+    )
+    .first();
+  const total = Number(row?.total || 0);
+  const yes = Number(row?.helped_yes || 0);
+  return {
+    total,
+    helped_yes: yes,
+    helped_no: total - yes,
+  };
+}
+
+async function getArchiveStats(db) {
+  const row = await db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total_sessions,
+         COALESCE(SUM(message_count), 0) AS total_messages_exchanged,
+         COALESCE(SUM(purged_messages), 0) AS total_messages_purged,
+         COALESCE(SUM(risk_alert_triggered), 0) AS total_risk_alerts,
+         COALESCE(AVG(duration_seconds), 0.0) AS avg_duration_seconds
+       FROM session_summaries`
+    )
+    .first();
+  return {
+    total_sessions: Number(row?.total_sessions || 0),
+    total_messages_exchanged: Number(row?.total_messages_exchanged || 0),
+    total_messages_purged: Number(row?.total_messages_purged || 0),
+    total_risk_alerts: Number(row?.total_risk_alerts || 0),
+    avg_duration_seconds: Math.round(Number(row?.avg_duration_seconds || 0) * 100) / 100,
+  };
+}
+
+function mapSummaryRow(row) {
+  return {
+    summary_id: row.summary_id,
+    started_at: Number(row.started_at),
+    started_at_iso: isoUtc(Number(row.started_at)),
+    ended_at: Number(row.ended_at),
+    ended_at_iso: isoUtc(Number(row.ended_at)),
+    duration_seconds: Number(row.duration_seconds),
+    message_count: Number(row.message_count),
+    purged_messages: Number(row.purged_messages),
+    risk_alert_triggered: Boolean(row.risk_alert_triggered),
+    cipher_backend: row.cipher_backend,
+  };
+}
+
+async function handleJoin(request, env) {
+  const data = await readJsonBody(request);
+  let participant;
+  try {
+    participant = await generateParticipant(data.role);
+  } catch (_) {
+    return jsonResponse(
+      { error: "Papel inválido. Escolha 'estudante' ou 'ouvinte'." },
+      400
+    );
+  }
+
+  const now = Date.now() / 1000;
+  await env.DB.prepare(
+    `DELETE FROM participants WHERE status = 'waiting' AND created_at < ?`
+  )
+    .bind(now - STALE_WAITING_SECONDS)
+    .run();
+
+  const partnerRole = participant.role === "estudante" ? "ouvinte" : "estudante";
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const partner = await env.DB.prepare(
+      `SELECT user_id, alias, role
+       FROM participants
+       WHERE role = ? AND status = 'waiting'
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT 1`
+    )
+      .bind(partnerRole)
+      .first();
+
+    if (!partner) {
+      break;
+    }
+
+    const sessionId = crypto.randomUUID().replaceAll("-", "");
+    const claim = await env.DB.prepare(
+      `UPDATE participants
+       SET status = 'paired', session_id = ?
+       WHERE user_id = ? AND status = 'waiting'`
+    )
+      .bind(sessionId, partner.user_id)
+      .run();
+
+    if ((claim.meta?.changes || 0) !== 1) {
+      continue;
+    }
+
+    const student = participant.role === "estudante" ? participant : partner;
+    const listener = participant.role === "ouvinte" ? participant : partner;
+    const sessionKey = generateSessionKeyB64();
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO sessions (
+           session_id, student_id, student_alias,
+           listener_id, listener_alias, session_key, cipher_backend, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        sessionId,
+        student.user_id,
+        student.alias,
+        listener.user_id,
+        listener.alias,
+        sessionKey,
+        CIPHER_BACKEND,
+        now
+      ),
+      env.DB.prepare(
+        `INSERT INTO participants (
+           user_id, alias, role, status, session_id, created_at
+         ) VALUES (?, ?, ?, 'paired', ?, ?)`
+      ).bind(
+        participant.user_id,
+        participant.alias,
+        participant.role,
+        sessionId,
+        now
+      ),
+    ]);
+
+    return jsonResponse({
+      user_id: participant.user_id,
+      alias: participant.alias,
+      role: participant.role,
+      status: "paired",
+      queue_position: null,
+      session_id: sessionId,
+      partner_alias: partner.alias,
+      cipher_backend: CIPHER_BACKEND,
+    });
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO participants (
+       user_id, alias, role, status, session_id, created_at
+     ) VALUES (?, ?, ?, 'waiting', NULL, ?)`
+  )
+    .bind(participant.user_id, participant.alias, participant.role, now)
+    .run();
+
+  const posRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS pos
+     FROM participants
+     WHERE role = ? AND status = 'waiting' AND created_at <= ?`
+  )
+    .bind(participant.role, now)
+    .first();
+
+  return jsonResponse({
+    user_id: participant.user_id,
+    alias: participant.alias,
+    role: participant.role,
+    status: "waiting",
+    queue_position: Number(posRow?.pos || 1),
+  });
+}
+
+async function handleStatus(url, env) {
+  const userId = url.searchParams.get("user_id") || "";
+  if (!userId) {
+    return jsonResponse({ error: "Parâmetro user_id é obrigatório." }, 400);
+  }
+
+  const participant = await env.DB.prepare(
+    `SELECT user_id, alias, role, status, session_id, created_at
+     FROM participants
+     WHERE user_id = ?`
+  )
+    .bind(userId)
+    .first();
+
+  if (!participant) {
+    return jsonResponse({ status: "unknown" });
+  }
+
+  if (participant.status === "paired" && participant.session_id) {
+    const session = await env.DB.prepare(
+      `SELECT session_id, student_alias, listener_alias, cipher_backend
+       FROM sessions
+       WHERE session_id = ?`
+    )
+      .bind(participant.session_id)
+      .first();
+
+    if (session) {
+      const partnerAlias =
+        participant.role === "estudante"
+          ? session.listener_alias
+          : session.student_alias;
+      return jsonResponse({
+        status: "paired",
+        user_id: participant.user_id,
+        alias: participant.alias,
+        role: participant.role,
+        session_id: session.session_id,
+        partner_alias: partnerAlias,
+        cipher_backend: session.cipher_backend,
+      });
+    }
+  }
+
+  if (participant.status === "ended") {
+    return jsonResponse({
+      status: "ended",
+      user_id: participant.user_id,
+      alias: participant.alias,
+      role: participant.role,
+      session_id: participant.session_id,
+    });
+  }
+
+  if (participant.status === "waiting") {
+    const posRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS pos
+       FROM participants
+       WHERE role = ? AND status = 'waiting' AND created_at <= ?`
+    )
+      .bind(participant.role, participant.created_at)
+      .first();
+    const queue = await getQueueStats(env.DB);
+    return jsonResponse({
+      status: "waiting",
+      user_id: participant.user_id,
+      alias: participant.alias,
+      role: participant.role,
+      queue_position: Number(posRow?.pos || 1),
+      ...queue,
+    });
+  }
+
+  return jsonResponse({ status: "unknown" });
+}
+
+async function handleLeave(request, env) {
+  const data = await readJsonBody(request);
+  const userId = String(data.user_id || "").trim();
+  const res = await env.DB.prepare(
+    `DELETE FROM participants WHERE user_id = ? AND status = 'waiting'`
+  )
+    .bind(userId)
+    .run();
+  return jsonResponse({ removed: (res.meta?.changes || 0) > 0 });
+}
+
+async function handlePostMessage(request, env) {
+  const data = await readJsonBody(request);
+  const sessionId = String(data.session_id || "").trim();
+  const senderId = String(data.sender_id || "").trim();
+  const text = String(data.text || "");
+
+  if (!sessionId || !senderId) {
+    return jsonResponse({ error: "session_id e sender_id são obrigatórios." }, 400);
+  }
+
+  const session = await env.DB.prepare(
+    `SELECT session_id, student_id, student_alias, listener_id, listener_alias, session_key
+     FROM sessions
+     WHERE session_id = ?`
+  )
+    .bind(sessionId)
+    .first();
+
+  if (!session) {
+    return jsonResponse({ error: "Sessão inexistente ou já encerrada." }, 404);
+  }
+  if (senderId !== session.student_id && senderId !== session.listener_id) {
+    return jsonResponse({ error: "Participante não pertence a esta sessão." }, 403);
+  }
+
+  const moderation = moderateMessage(text);
+  if (!moderation.allowed) {
+    return jsonResponse({
+      allowed: false,
+      abuse_detected: moderation.abuse_detected,
+      risk_detected: moderation.risk_detected,
+      feedback_message: moderation.feedback_message,
+      risk_alert_message: moderation.risk_alert_message,
+      message: null,
+    });
+  }
+
+  const cleanText = text.trim();
+  const senderRole = senderId === session.student_id ? "estudante" : "ouvinte";
+  const senderAlias =
+    senderRole === "estudante" ? session.student_alias : session.listener_alias;
+  const ciphertext = await encryptText(session.session_key, cleanText);
+  const createdAt = Date.now() / 1000;
+
+  const insertRes = await env.DB.prepare(
+    `INSERT INTO messages (
+       session_id, sender_id, sender_alias, sender_role,
+       ciphertext, risk_alert, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      sessionId,
+      senderId,
+      senderAlias,
+      senderRole,
+      ciphertext,
+      moderation.risk_detected ? 1 : 0,
+      createdAt
+    )
+    .run();
+
+  return jsonResponse({
+    allowed: true,
+    abuse_detected: false,
+    risk_detected: moderation.risk_detected,
+    feedback_message: null,
+    risk_alert_message: moderation.risk_alert_message,
+    message: {
+      id: Number(insertRes.meta?.last_row_id || 0),
+      sender_id: senderId,
+      sender_alias: senderAlias,
+      sender_role: senderRole,
+      content: cleanText,
+      risk_alert: moderation.risk_detected,
+      created_at: createdAt,
+    },
+  });
+}
+
+async function handleGetMessages(url, env) {
+  const sessionId = url.searchParams.get("session_id") || "";
+  const userId = url.searchParams.get("user_id") || "";
+  const afterRaw = url.searchParams.get("after_id") || "0";
+  const parsedAfter = Number.parseInt(afterRaw, 10);
+  const afterId = Number.isNaN(parsedAfter) ? 0 : parsedAfter;
+
+  if (!sessionId || !userId) {
+    return jsonResponse(
+      { error: "Parâmetros session_id e user_id são obrigatórios." },
+      400
+    );
+  }
+
+  const session = await env.DB.prepare(
+    `SELECT session_id, student_id, listener_id, session_key
+     FROM sessions
+     WHERE session_id = ?`
+  )
+    .bind(sessionId)
+    .first();
+
+  if (!session) {
+    return jsonResponse({
+      active: false,
+      messages: [],
+      risk_alert_message: null,
+    });
+  }
+
+  if (userId !== session.student_id && userId !== session.listener_id) {
+    return jsonResponse(
+      { error: "Participante não autorizado para esta sessão." },
+      403
+    );
+  }
+
+  const rows = await env.DB.prepare(
+    `SELECT id, sender_id, sender_alias, sender_role, ciphertext, risk_alert, created_at
+     FROM messages
+     WHERE session_id = ? AND id > ?
+     ORDER BY id ASC`
+  )
+    .bind(sessionId, afterId)
+    .all();
+
+  const messages = [];
+  let hasRisk = false;
+  for (const row of rows.results || []) {
+    const content = await decryptText(session.session_key, row.ciphertext);
+    const riskAlert = Boolean(row.risk_alert);
+    if (riskAlert) hasRisk = true;
+    messages.push({
+      id: Number(row.id),
+      sender_id: row.sender_id,
+      sender_alias: row.sender_alias,
+      sender_role: row.sender_role,
+      content,
+      risk_alert: riskAlert,
+      created_at: Number(row.created_at),
+    });
+  }
+
+  return jsonResponse({
+    active: true,
+    risk_alert_message: hasRisk ? CVV_ALERT_MESSAGE : null,
+    messages,
+  });
+}
+
+async function handleEndSession(request, env) {
+  const data = await readJsonBody(request);
+  const sessionId = String(data.session_id || "").trim();
+  const userId = String(data.user_id || "").trim();
+
+  const session = await env.DB.prepare(
+    `SELECT session_id, student_id, listener_id, created_at, cipher_backend
+     FROM sessions
+     WHERE session_id = ?`
+  )
+    .bind(sessionId)
+    .first();
+
+  if (!session) {
+    return jsonResponse({ error: "Sessão inexistente ou já encerrada." }, 404);
+  }
+  if (userId !== session.student_id && userId !== session.listener_id) {
+    return jsonResponse(
+      { error: "Apenas participantes da sessão podem encerrá-la." },
+      403
+    );
+  }
+
+  const msgStats = await env.DB.prepare(
+    `SELECT COUNT(*) AS msg_count, COALESCE(MAX(risk_alert), 0) AS had_risk
+     FROM messages
+     WHERE session_id = ?`
+  )
+    .bind(sessionId)
+    .first();
+
+  const endedAt = Date.now() / 1000;
+  const startedAt = Number(session.created_at);
+  const msgCount = Number(msgStats?.msg_count || 0);
+  const hadRisk = Boolean(msgStats?.had_risk);
+  const summaryId = (await sha256Hex(sessionId)).slice(0, 16);
+  const durationSeconds = Math.round(Math.max(0, endedAt - startedAt) * 1000) / 1000;
+
+  const summary = {
+    summary_id: summaryId,
+    started_at: startedAt,
+    started_at_iso: isoUtc(startedAt),
+    ended_at: endedAt,
+    ended_at_iso: isoUtc(endedAt),
+    duration_seconds: durationSeconds,
+    message_count: msgCount,
+    purged_messages: msgCount,
+    risk_alert_triggered: hadRisk,
+    cipher_backend: session.cipher_backend,
+  };
+
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM messages WHERE session_id = ?`).bind(sessionId),
+    env.DB.prepare(`DELETE FROM sessions WHERE session_id = ?`).bind(sessionId),
+    env.DB.prepare(
+      `UPDATE participants SET status = 'ended' WHERE session_id = ?`
+    ).bind(sessionId),
+    env.DB.prepare(
+      `INSERT OR REPLACE INTO session_summaries (
+         summary_id, started_at, ended_at, duration_seconds,
+         message_count, purged_messages, risk_alert_triggered, cipher_backend
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      summary.summary_id,
+      summary.started_at,
+      summary.ended_at,
+      summary.duration_seconds,
+      summary.message_count,
+      summary.purged_messages,
+      summary.risk_alert_triggered ? 1 : 0,
+      summary.cipher_backend
+    ),
+  ]);
+
+  if (env.ARCHIVE_BUCKET) {
+    const compactStamp = summary.ended_at_iso.replace(/[-:]/g, "");
+    const objectKey = `sessions/session_${compactStamp}_${summary.summary_id}.json`;
+    await env.ARCHIVE_BUCKET.put(
+      objectKey,
+      JSON.stringify(
+        {
+          schema_version: 1,
+          privacy_note:
+            "Resumo estritamente anonimo; sem PII e sem conteudo de mensagens.",
+          session: summary,
+        },
+        null,
+        2
+      ),
+      { httpMetadata: { contentType: "application/json; charset=utf-8" } }
+    );
+  }
+
+  return jsonResponse({
+    session_id: sessionId,
+    purged_messages: msgCount,
+    remaining_messages: 0,
+    summary,
+  });
+}
+
+async function handleFeedback(request, env) {
+  const data = await readJsonBody(request);
+  const helped = Boolean(data.helped) ? 1 : 0;
+  const now = Date.now() / 1000;
+  await env.DB.prepare(
+    `INSERT INTO anonymous_feedback (helped, created_at) VALUES (?, ?)`
+  )
+    .bind(helped, now)
+    .run();
+
+  const summary = await getFeedbackSummary(env.DB);
+  return jsonResponse({ summary });
+}
+
+async function handleExport(url, env) {
+  const rawLimit = Number.parseInt(url.searchParams.get("limit") || "200", 10);
+  const limit = Number.isNaN(rawLimit) ? 200 : Math.max(1, Math.min(rawLimit, 1000));
+
+  const rows = await env.DB.prepare(
+    `SELECT * FROM session_summaries ORDER BY ended_at DESC, id DESC LIMIT ?`
+  )
+    .bind(limit)
+    .all();
+
+  const payload = {
+    exported_at: isoUtc(Date.now() / 1000),
+    privacy_note: "Exportacao anonima: nenhum dado pessoal ou mensagem e armazenado.",
+    stats: await getArchiveStats(env.DB),
+    feedback: await getFeedbackSummary(env.DB),
+    sessions: (rows.results || []).map(mapSummaryRow),
+  };
+
+  return jsonResponse(payload, 200, {
+    "Content-Disposition": 'attachment; filename="apoio-emocional-sessions.json"',
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    try {
+      if (request.method === "GET" && pathname === "/api/health") {
+        const [queue, feedback, stats] = await Promise.all([
+          getQueueStats(env.DB),
+          getFeedbackSummary(env.DB),
+          getArchiveStats(env.DB),
+        ]);
+        return jsonResponse({ status: "ok", queue, feedback, stats });
+      }
+
+      if (request.method === "GET" && pathname === "/api/stats") {
+        const [queue, feedback, sessions] = await Promise.all([
+          getQueueStats(env.DB),
+          getFeedbackSummary(env.DB),
+          getArchiveStats(env.DB),
+        ]);
+        return jsonResponse({ queue, feedback, sessions });
+      }
+
+      if (request.method === "GET" && pathname === "/api/sessions/export") {
+        return await handleExport(url, env);
+      }
+
+      if (request.method === "GET" && pathname === "/api/status") {
+        return await handleStatus(url, env);
+      }
+
+      if (request.method === "GET" && pathname === "/api/messages") {
+        return await handleGetMessages(url, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/join") {
+        return await handleJoin(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/leave") {
+        return await handleLeave(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/messages") {
+        return await handlePostMessage(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/end") {
+        return await handleEndSession(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/feedback") {
+        return await handleFeedback(request, env);
+      }
+
+      if (pathname.startsWith("/api/")) {
+        return jsonResponse({ error: "Rota não encontrada." }, 404);
+      }
+
+      if (env.ASSETS) {
+        return env.ASSETS.fetch(request);
+      }
+
+      return jsonResponse({ error: "Recurso não encontrado." }, 404);
+    } catch (err) {
+      if (err instanceof SyntaxError || String(err?.message || "").includes("JSON")) {
+        return jsonResponse({ error: err.message }, 400);
+      }
+      if (String(err?.message || "").includes("Corpo da requisição")) {
+        return jsonResponse({ error: err.message }, 400);
+      }
+      return jsonResponse({ error: "Erro interno no servidor." }, 500);
+    }
+  },
+};

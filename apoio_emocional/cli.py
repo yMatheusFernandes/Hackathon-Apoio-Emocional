@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 from .identity import UserRole
 from .queue_manager import SupportNetworkManager
+from .storage import EphemeralStorage
+
+DEFAULT_DB_PATH = Path("data/apoio_emocional.db")
+DEFAULT_JSON_DIR = Path("data/sessions")
 
 
-def run_cli_demo() -> None:
+def run_cli_demo(
+    db_path: str | Path | None = None,
+    json_dir: str | Path | None = None,
+) -> None:
     """Executa uma sessão interativa completa no terminal.
 
     Permite iniciar uma sessão escolhendo o papel (Estudante ou Ouvinte),
     parear automaticamente com um colega simulado ou alternar entre os dois
     papéis no mesmo terminal para testes e demonstrações ao vivo.
     """
-    manager = SupportNetworkManager()
+    resolved_db = db_path or os.environ.get("APOIO_DB_PATH") or DEFAULT_DB_PATH
+    resolved_json = json_dir or os.environ.get("APOIO_JSON_DIR") or DEFAULT_JSON_DIR
+    storage = EphemeralStorage(db_path=resolved_db, json_archive_dir=resolved_json)
+    manager = SupportNetworkManager(storage=storage)
     try:
         print("=" * 64)
         print(" REDE ANÔNIMA DE APOIO EMOCIONAL PARA ESTUDANTES — CLI")
@@ -92,6 +105,12 @@ def run_cli_demo() -> None:
                     f"Mensagens apagadas: {ended.purged_messages} | "
                     f"Restantes no banco: {ended.remaining_messages}"
                 )
+                if ended.summary is not None:
+                    print(
+                        f"Resumo anônimo salvo (SQLite + JSON): ID {ended.summary.summary_id} | "
+                        f"Duração: {ended.summary.duration_seconds:.1f}s | "
+                        f"Alerta CVV: {'Sim' if ended.summary.risk_alert_triggered else 'Não'}"
+                    )
                 break
 
             result = manager.send_message(

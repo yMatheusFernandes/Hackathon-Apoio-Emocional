@@ -1,0 +1,24 @@
+name = "apoio-emocional"
+main = "cloudflare/worker.js"
+compatibility_date = "2025-05-01"
+
+[assets]
+directory = "./apoio_emocional/static"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# Banco SQLite serverless na borda (Cloudflare D1)
+# Crie o banco com: npx wrangler d1 create apoio-emocional-db
+# Depois substitua o database_id abaixo pelo ID retornado pelo Wrangler e rode:
+# npx wrangler d1 migrations apply apoio-emocional-db --remote
+[[d1_databases]]
+binding = "DB"
+database_name = "apoio-emocional-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "cloudflare/migrations"
+
+# Opcional: habilite um bucket R2 para gravar um arquivo .json individual
+# toda vez que uma sessão for encerrada (além do registro no D1 e do /api/sessions/export).
+# [[r2_buckets]]
+# binding = "ARCHIVE_BUCKET"
+# bucket_name = "apoio-emocional-sessions"

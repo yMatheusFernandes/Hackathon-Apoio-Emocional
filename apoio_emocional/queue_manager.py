@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from .identity import AnonymousParticipant, UserRole, generate_anonymous_participant
 from .moderation import ModerationResult, moderate_message
-from .storage import EphemeralStorage, SessionRecord, StoredMessage
+from .storage import EphemeralStorage, SessionRecord, SessionSummary, StoredMessage
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,7 @@ class EndSessionResult:
     session_id: str
     purged_messages: int
     remaining_messages: int
+    summary: SessionSummary | None = None
 
 
 class SupportNetworkManager:
@@ -224,6 +225,7 @@ class SupportNetworkManager:
 
             purged = self._storage.end_session(session_id)
             remaining = self._storage.count_raw_messages(session_id)
+            summary = self._storage.get_summary_for_session(session_id)
             self._user_session.pop(session.student_id, None)
             self._user_session.pop(session.listener_id, None)
             self._ended_sessions_for_user[session.student_id] = session_id
@@ -233,6 +235,7 @@ class SupportNetworkManager:
                 session_id=session_id,
                 purged_messages=purged,
                 remaining_messages=remaining,
+                summary=summary,
             )
 
     def submit_feedback(self, helped: bool) -> dict[str, int]:

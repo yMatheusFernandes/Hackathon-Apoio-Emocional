@@ -1,9 +1,12 @@
 """Testes de criptografia efêmera, armazenamento temporário, fila e servidor HTTP."""
 
 import json
+import sqlite3
+import tempfile
 import threading
 import unittest
 import urllib.request
+from pathlib import Path
 
 from apoio_emocional.crypto import SessionCipher
 from apoio_emocional.identity import UserRole, generate_anonymous_participant
@@ -48,6 +51,83 @@ class TestCryptoAndStorage(unittest.TestCase):
         self.assertIsNone(storage.get_session("sess-1"))
         storage.close()
 
+    def test_persists_anonymous_sqlite_and_json_on_session_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "apoio.db"
+            json_dir = Path(tmpdir) / "sessions_json"
+            storage = EphemeralStorage(db_path=db_file, json_archive_dir=json_dir)
+            student = generate_anonymous_participant(UserRole.ESTUDANTE)
+            listener = generate_anonymous_participant(UserRole.OUVINTE)
+            storage.create_session("sess-persist", student, listener)
+
+            secret_text = "Desabafo sigiloso que nao pode ir para o JSON"
+            storage.save_message("sess-persist", student, secret_text, risk_alert=True)
+            purged = storage.end_session("sess-persist")
+            self.assertEqual(purged, 1)
+
+            summary = storage.get_summary_for_session("sess-persist")
+            self.assertIsNotNone(summary)
+            assert summary is not None
+            self.assertEqual(summary.message_count, 1)
+            self.assertEqual(summary.purged_messages, 1)
+            self.assertTrue(summary.risk_alert_triggered)
+
+            storage.record_anonymous_feedback(True)
+            storage.close()
+
+            # Reabre o SQLite leve em disco e verifica que apenas resumo e feedback ficaram
+            conn = sqlite3.connect(db_file)
+            conn.row_factory = sqlite3.Row
+            try:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+                rows = conn.execute("SELECT * FROM session_summaries").fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["message_count"], 1)
+                self.assertEqual(rows[0]["risk_alert_triggered"], 1)
+                fb_rows = conn.execute("SELECT * FROM anonymous_feedback").fetchall()
+                self.assertEqual(len(fb_rows), 1)
+            finally:
+                conn.close()
+
+            # Verifica que o snapshot JSON foi criado sem mensagens nem identificadores pessoais
+            json_files = list(json_dir.glob("session_*.json"))
+            self.assertEqual(len(json_files), 1)
+            raw_json = json_files[0].read_text(encoding="utf-8")
+            self.assertNotIn(secret_text, raw_json)
+            self.assertNotIn(student.user_id, raw_json)
+            self.assertNotIn(student.alias, raw_json)
+            self.assertNotIn(listener.alias, raw_json)
+            parsed = json.loads(raw_json)
+            self.assertEqual(parsed["session"]["summary_id"], summary.summary_id)
+            self.assertEqual(parsed["session"]["purged_messages"], 1)
+            self.assertTrue(parsed["session"]["risk_alert_triggered"])
+
+    def test_cloudflare_d1_migration_sql_is_valid_sqlite(self) -> None:
+        migration_path = (
+            Path(__file__).resolve().parent.parent
+            / "cloudflare"
+            / "migrations"
+            / "0001_init.sql"
+        )
+        sql_script = migration_path.read_text(encoding="utf-8")
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.executescript(sql_script)
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            self.assertTrue(
+                {"participants", "sessions", "messages", "session_summaries", "anonymous_feedback"}.issubset(
+                    tables
+                )
+            )
+        finally:
+            conn.close()
+
 
 class TestQueueAndEndToEndFlow(unittest.TestCase):
     def test_pairing_moderation_purge_and_anonymous_feedback(self) -> None:
@@ -87,10 +167,18 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
             self.assertIn(CVV_PHONE, risk_res.moderation.risk_alert_message)
             self.assertIn(CVV_URL, risk_res.moderation.risk_alert_message)
 
-            # Encerramento apaga tudo
+            # Encerramento apaga tudo e registra resumo anônimo
             ended = manager.end_session(session_id, s_join.participant.user_id)
             self.assertEqual(ended.purged_messages, 2)
             self.assertEqual(ended.remaining_messages, 0)
+            self.assertIsNotNone(ended.summary)
+            assert ended.summary is not None
+            self.assertEqual(ended.summary.message_count, 2)
+            self.assertTrue(ended.summary.risk_alert_triggered)
+
+            export_payload = manager.storage.export_archive_payload()
+            self.assertEqual(export_payload["stats"]["total_sessions"], 1)
+            self.assertEqual(len(export_payload["sessions"]), 1)
 
             # Avaliação anônima após encerramento
             summary = manager.submit_feedback(True)
@@ -150,6 +238,18 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
             )
             self.assertEqual(ended["purged_messages"], 1)
             self.assertEqual(ended["remaining_messages"], 0)
+            self.assertIsNotNone(ended["summary"])
+            self.assertEqual(ended["summary"]["message_count"], 1)
+
+            stats = request_json("GET", "/api/stats")
+            self.assertEqual(stats["sessions"]["total_sessions"], 1)
+
+            exported = request_json("GET", "/api/sessions/export")
+            self.assertEqual(len(exported["sessions"]), 1)
+            self.assertEqual(
+                exported["sessions"][0]["summary_id"],
+                ended["summary"]["summary_id"],
+            )
         finally:
             server.shutdown()
             server.server_close()

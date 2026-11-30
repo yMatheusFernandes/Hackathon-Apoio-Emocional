@@ -7,6 +7,7 @@ para execução imediata sem dependências externas.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,8 +17,11 @@ from urllib.parse import parse_qs, urlparse
 
 from .moderation import CVV_ALERT_MESSAGE
 from .queue_manager import SupportNetworkManager
+from .storage import EphemeralStorage
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+DEFAULT_DB_PATH = Path("data/apoio_emocional.db")
+DEFAULT_JSON_DIR = Path("data/sessions")
 
 
 def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler]:
@@ -30,12 +34,20 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
             # Preserva anonimato: não registra IPs nem detalhes das requisições em logs.
             return
 
-        def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+        def _send_json(
+            self,
+            status: HTTPStatus,
+            payload: dict[str, Any],
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for key, value in extra_headers.items():
+                    self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -81,6 +93,33 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                         "status": "ok",
                         "queue": manager.queue_stats(),
                         "feedback": manager.storage.get_feedback_summary(),
+                        "stats": manager.storage.get_archive_stats(),
+                    },
+                )
+                return
+
+            if path == "/api/stats":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "queue": manager.queue_stats(),
+                        "feedback": manager.storage.get_feedback_summary(),
+                        "sessions": manager.storage.get_archive_stats(),
+                    },
+                )
+                return
+
+            if path == "/api/sessions/export":
+                limit_raw = (query.get("limit") or ["200"])[0]
+                try:
+                    limit = int(limit_raw)
+                except ValueError:
+                    limit = 200
+                self._send_json(
+                    HTTPStatus.OK,
+                    manager.storage.export_archive_payload(limit=limit),
+                    extra_headers={
+                        "Content-Disposition": 'attachment; filename="apoio-emocional-sessions.json"'
                     },
                 )
                 return
@@ -263,6 +302,7 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                         "session_id": ended.session_id,
                         "purged_messages": ended.purged_messages,
                         "remaining_messages": ended.remaining_messages,
+                        "summary": ended.summary.to_dict() if ended.summary is not None else None,
                     },
                 )
                 return
@@ -290,13 +330,24 @@ def create_server(
     return server, active_manager
 
 
-def run_web_server(host: str = "127.0.0.1", port: int = 8000) -> None:
+def run_web_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    db_path: str | Path | None = None,
+    json_dir: str | Path | None = None,
+) -> None:
     """Inicia o servidor web local até interrupção via teclado."""
-    server, manager = create_server(host=host, port=port)
+    resolved_db = db_path or os.environ.get("APOIO_DB_PATH") or DEFAULT_DB_PATH
+    resolved_json = json_dir or os.environ.get("APOIO_JSON_DIR") or DEFAULT_JSON_DIR
+    storage = EphemeralStorage(db_path=resolved_db, json_archive_dir=resolved_json)
+    manager = SupportNetworkManager(storage=storage)
+    server, manager = create_server(host=host, port=port, manager=manager)
     actual_port = server.server_address[1]
     print("=" * 64)
     print(" Rede Anônima de Apoio Emocional para Estudantes (MVP)")
     print(f" Servidor ativo em: http://{host}:{actual_port}")
+    print(f" Banco SQLite leve: {resolved_db}")
+    print(f" Snapshots JSON:    {resolved_json}")
     print(" Abra duas abas (uma como Estudante e outra como Ouvinte)")
     print(" Pressione Ctrl+C para encerrar.")
     print("=" * 64)
