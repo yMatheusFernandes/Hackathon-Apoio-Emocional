@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rede Anônima de Apoio Emocional — Estudantes</title>
+  <style>
+    :root {
+      --bg: #f3f7f4;
+      --surface: #ffffff;
+      --primary: #1f6f4a;
+      --primary-dark: #155136;
+      --primary-soft: #e6f3ec;
+      --accent: #2c5f8a;
+      --text: #1c2721;
+      --muted: #5a6b62;
+      --border: #d5e2da;
+      --warn-bg: #fff5e6;
+      --warn-border: #e09f3e;
+      --danger-bg: #fdecec;
+      --danger-border: #c93b3b;
+      --danger-text: #8c1d1d;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: var(--primary);
+      color: #fff;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    }
+
+    header h1 {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    header .subtitle {
+      font-size: 0.85rem;
+      opacity: 0.9;
+    }
+
+    .privacy-pill {
+      background: rgba(255, 255, 255, 0.16);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    main {
+      flex: 1;
+      width: 100%;
+      max-width: 820px;
+      margin: 24px auto;
+      padding: 0 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 4px 16px rgba(20, 40, 28, 0.05);
+    }
+
+    .hidden { display: none !important; }
+
+    h2 { margin-top: 0; color: var(--primary-dark); }
+
+    .notice-box {
+      background: var(--primary-soft);
+      border-left: 4px solid var(--primary);
+      padding: 12px 16px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      font-size: 0.94rem;
+      line-height: 1.45;
+    }
+
+    .role-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    .role-btn {
+      text-align: left;
+      padding: 18px;
+      border: 2px solid var(--border);
+      border-radius: 12px;
+      background: #fff;
+      cursor: pointer;
+      transition: border-color 0.18s, transform 0.12s, background 0.18s;
+    }
+
+    .role-btn:hover {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      transform: translateY(-1px);
+    }
+
+    .role-btn strong {
+      display: block;
+      font-size: 1.08rem;
+      color: var(--primary-dark);
+      margin-bottom: 6px;
+    }
+
+    .role-btn span {
+      font-size: 0.9rem;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+
+    .btn {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 16px;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-secondary { background: #e8eeea; color: var(--text); }
+    .btn-danger { background: #c93b3b; color: #fff; }
+    .btn-danger:hover { background: #a82b2b; }
+
+    .session-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .badge {
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary-dark);
+    }
+
+    .badge-partner {
+      background: #e8f1f8;
+      color: var(--accent);
+    }
+
+    .alert-banner {
+      padding: 14px 16px;
+      border-radius: 10px;
+      margin-bottom: 14px;
+      font-size: 0.92rem;
+      line-height: 1.45;
+    }
+
+    .alert-risk {
+      background: var(--danger-bg);
+      border: 2px solid var(--danger-border);
+      color: var(--danger-text);
+    }
+
+    .alert-abuse {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: #6b4508;
+    }
+
+    .chat-box {
+      height: 340px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      background: #fafcfb;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .msg {
+      max-width: 78%;
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 0.94rem;
+      line-height: 1.4;
+      word-wrap: break-word;
+    }
+
+    .msg-self {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg-peer {
+      align-self: flex-start;
+      background: #e9eff2;
+      color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg-meta {
+      font-size: 0.74rem;
+      opacity: 0.8;
+      margin-bottom: 4px;
+      font-weight: 600;
+    }
+
+    .chat-form {
+      display: flex;
+      gap: 10px;
+    }
+
+    .chat-form input {
+      flex: 1;
+      padding: 11px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.96rem;
+    }
+
+    .feedback-actions {
+      display: flex;
+      gap: 12px;
+      margin: 16px 0;
+      flex-wrap: wrap;
+    }
+
+    footer {
+      text-align: center;
+      padding: 14px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Rede Anônima de Apoio Emocional</h1>
+      <div class="subtitle">Acolhimento seguro entre pares estudantis</div>
+    </div>
+    <div class="privacy-pill">100% Anônimo • Histórico Apagado ao Encerrar</div>
+  </header>
+
+  <main>
+    <!-- TELA 1: ESCOLHA DE PAPEL -->
+    <section id="screen-home" class="card">
+      <h2>Iniciar Sessão Anônima</h2>
+      <div class="notice-box">
+        <strong>Compromisso de Privacidade:</strong> Este sistema não solicita nem armazena nome,
+        e-mail, matrícula ou qualquer dado pessoal. Você receberá um identificador temporário
+        exclusivo para esta conversa, e todo o histórico será apagado ao encerrar.
+      </div>
+      <p>Como você deseja participar neste momento?</p>
+      <div class="role-grid">
+        <button class="role-btn" onclick="joinNetwork('estudante')">
+          <strong>Estudante (Busco Apoio)</strong>
+          <span>Quero desabafar sobre ansiedade, estudos ou pressões pessoais em um ambiente acolhedor e anônimo.</span>
+        </button>
+        <button class="role-btn" onclick="joinNetwork('ouvinte')">
+          <strong>Ouvinte (Ofereço Apoio)</strong>
+          <span>Estou disponível para escutar com empatia, respeito e sem julgamentos um colega que precisa conversar.</span>
+        </button>
+      </div>
+      <p id="home-stats" style="margin-top: 18px; font-size: 0.86rem; color: var(--muted);"></p>
+    </section>
+
+    <!-- TELA 2: FILA DE PAREAMENTO -->
+    <section id="screen-queue" class="card hidden">
+      <h2>Aguardando Pareamento Automático</h2>
+      <p>
+        Seu identificador temporário nesta sessão é:
+        <strong id="queue-alias"></strong>
+      </p>
+      <p id="queue-info" style="color: var(--muted);"></p>
+      <div class="notice-box">
+        Assim que um par compatível entrar na fila, a conversa será iniciada automaticamente com
+        criptografia em memória.
+      </div>
+      <button class="btn btn-secondary" onclick="leaveQueue()">Cancelar e Voltar</button>
+    </section>
+
+    <!-- TELA 3: SESSÃO ATIVA DE CHAT -->
+    <section id="screen-chat" class="card hidden">
+      <div class="session-bar">
+        <div class="badges">
+          <span class="badge" id="chat-self-badge"></span>
+          <span class="badge badge-partner" id="chat-partner-badge"></span>
+          <span class="badge" id="chat-crypto-badge" title="Criptografia temporária em repouso"></span>
+        </div>
+        <button class="btn btn-danger" onclick="endSession()">Encerrar Sessão</button>
+      </div>
+
+      <div id="risk-banner" class="alert-banner alert-risk hidden"></div>
+      <div id="abuse-banner" class="alert-banner alert-abuse hidden"></div>
+
+      <div id="chat-box" class="chat-box" aria-live="polite"></div>
+
+      <form class="chat-form" onsubmit="sendMessage(event)">
+        <input
+          id="msg-input"
+          type="text"
+          maxlength="1000"
+          placeholder="Escreva sua mensagem com respeito e empatia..."
+          autocomplete="off"
+        />
+        <button class="btn btn-primary" type="submit">Enviar</button>
+      </form>
+    </section>
+
+    <!-- TELA 4: ENCERRAMENTO E AVALIAÇÃO ANÔNIMA -->
+    <section id="screen-ended" class="card hidden">
+      <h2>Sessão Encerrada com Segurança</h2>
+      <div id="ended-summary" class="notice-box"></div>
+      <h3>Avaliação Anônima</h3>
+      <p>Esta conversa ajudou? (Sua resposta não possui vínculo com você ou com o chat.)</p>
+      <div id="feedback-controls" class="feedback-actions">
+        <button class="btn btn-primary" onclick="sendFeedback(true)">Sim, ajudou</button>
+        <button class="btn btn-secondary" onclick="sendFeedback(false)">Não ajudou</button>
+      </div>
+      <p id="feedback-thanks" class="hidden" style="color: var(--primary-dark); font-weight: 600;"></p>
+      <button class="btn btn-secondary" onclick="resetToHome()">Iniciar Nova Sessão</button>
+    </section>
+  </main>
+
+  <footer>
+    Em caso de crise grave ou risco à vida, ligue gratuitamente para o <strong>CVV — 188</strong> (24h) ou acesse <strong>cvv.org.br</strong>.
+  </footer>
+
+  <script>
+    const state = {
+      userId: null,
+      alias: null,
+      role: null,
+      sessionId: null,
+      partnerAlias: null,
+      lastMessageId: 0,
+      pollTimer: null,
+    };
+
+    function showScreen(screenId) {
+      for (const id of ["screen-home", "screen-queue", "screen-chat", "screen-ended"]) {
+        document.getElementById(id).classList.toggle("hidden", id !== screenId);
+      }
+    }
+
+    async function loadHealth() {
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        document.getElementById("home-stats").textContent =
+          `Na fila agora — Estudantes: ${data.queue.waiting_students} | Ouvintes: ${data.queue.waiting_listeners}`;
+      } catch (_) {}
+    }
+
+    async function joinNetwork(role) {
+      const res = await fetch("/api/join", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || "Erro ao iniciar sessão.");
+        return;
+      }
+      state.userId = data.user_id;
+      state.alias = data.alias;
+      state.role = data.role;
+      state.lastMessageId = 0;
+
+      if (data.status === "paired") {
+        enterChat(data.session_id, data.partner_alias, data.cipher_backend);
+      } else {
+        document.getElementById("queue-alias").textContent = state.alias;
+        document.getElementById("queue-info").textContent =
+          `Posição na fila: ${data.queue_position}. Aguardando participante compatível...`;
+        showScreen("screen-queue");
+        startPollingQueue();
+      }
+    }
+
+    function startPollingQueue() {
+      stopPolling();
+      state.pollTimer = setInterval(async () => {
+        if (!state.userId) return;
+        const res = await fetch(`/api/status?user_id=${encodeURIComponent(state.userId)}`);
+        const data = await res.json();
+        if (data.status === "paired") {
+          enterChat(data.session_id, data.partner_alias, data.cipher_backend);
+        } else if (data.status === "waiting") {
+          document.getElementById("queue-info").textContent =
+            `Posição na fila: ${data.queue_position} (Estudantes esperando: ${data.waiting_students} | Ouvintes esperando: ${data.waiting_listeners})`;
+        }
+      }, 1200);
+    }
+
+    async function leaveQueue() {
+      stopPolling();
+      if (state.userId) {
+        await fetch("/api/leave", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: state.userId }),
+        });
+      }
+      resetToHome();
+    }
+
+    function enterChat(sessionId, partnerAlias, cipherBackend) {
+      stopPolling();
+      state.sessionId = sessionId;
+      state.partnerAlias = partnerAlias;
+      state.lastMessageId = 0;
+
+      document.getElementById("chat-self-badge").textContent = `Você: ${state.alias}`;
+      document.getElementById("chat-partner-badge").textContent = `Par: ${partnerAlias}`;
+      document.getElementById("chat-crypto-badge").textContent = `Cifra: ${cipherBackend || "ativa"}`;
+      document.getElementById("chat-box").innerHTML = "";
+      document.getElementById("risk-banner").classList.add("hidden");
+      document.getElementById("abuse-banner").classList.add("hidden");
+
+      showScreen("screen-chat");
+      document.getElementById("msg-input").focus();
+
+      fetchMessages();
+      state.pollTimer = setInterval(fetchMessages, 1200);
+    }
+
+    function appendMessage(msg) {
+      const box = document.getElementById("chat-box");
+      const wrapper = document.createElement("div");
+      const isSelf = msg.sender_id === state.userId;
+      wrapper.className = `msg ${isSelf ? "msg-self" : "msg-peer"}`;
+
+      const meta = document.createElement("div");
+      meta.className = "msg-meta";
+      meta.textContent = isSelf ? `${msg.sender_alias} (Você)` : msg.sender_alias;
+
+      const body = document.createElement("div");
+      body.textContent = msg.content;
+
+      wrapper.appendChild(meta);
+      wrapper.appendChild(body);
+      box.appendChild(wrapper);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function showRiskAlert(text) {
+      if (!text) return;
+      const banner = document.getElementById("risk-banner");
+      banner.innerHTML = `<strong>Protocolo de Segurança — Alerta de Risco:</strong> ${text}`;
+      banner.classList.remove("hidden");
+    }
+
+    async function fetchMessages() {
+      if (!state.sessionId || !state.userId) return;
+      const url = `/api/messages?session_id=${encodeURIComponent(state.sessionId)}&user_id=${encodeURIComponent(state.userId)}&after_id=${state.lastMessageId}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!data.active) {
+        finishEndedScreen("A sessão foi encerrada pelo outro participante e todo o histórico foi apagado.");
+        return;
+      }
+      if (data.risk_alert_message) {
+        showRiskAlert(data.risk_alert_message);
+      }
+      for (const msg of data.messages) {
+        if (msg.id > state.lastMessageId) {
+          state.lastMessageId = msg.id;
+          appendMessage(msg);
+        }
+      }
+    }
+
+    async function sendMessage(event) {
+      event.preventDefault();
+      const input = document.getElementById("msg-input");
+      const text = input.value;
+      if (!text.trim()) return;
+
+      const abuseBanner = document.getElementById("abuse-banner");
+      abuseBanner.classList.add("hidden");
+
+      const res = await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          sender_id: state.userId,
+          text,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        finishEndedScreen(data.error || "Sessão encerrada.");
+        return;
+      }
+      if (!data.allowed) {
+        abuseBanner.textContent = data.feedback_message || "Mensagem bloqueada pela moderação.";
+        abuseBanner.classList.remove("hidden");
+        if (data.risk_alert_message) showRiskAlert(data.risk_alert_message);
+        return;
+      }
+
+      input.value = "";
+      if (data.risk_alert_message) showRiskAlert(data.risk_alert_message);
+      if (data.message && data.message.id > state.lastMessageId) {
+        state.lastMessageId = data.message.id;
+        appendMessage(data.message);
+      }
+    }
+
+    async function endSession() {
+      stopPolling();
+      if (!state.sessionId || !state.userId) {
+        resetToHome();
+        return;
+      }
+      const res = await fetch("/api/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          user_id: state.userId,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        finishEndedScreen(
+          `Histórico apagado com sucesso (${data.purged_messages} mensagem(ns) removida(s); ` +
+          `${data.remaining_messages} restante(s) no armazenamento temporário) e chave criptográfica destruída.`
+        );
+      } else {
+        finishEndedScreen("Sessão encerrada e histórico descartado.");
+      }
+    }
+
+    function finishEndedScreen(summaryText) {
+      stopPolling();
+      state.sessionId = null;
+      document.getElementById("ended-summary").textContent = summaryText;
+      document.getElementById("feedback-controls").classList.remove("hidden");
+      document.getElementById("feedback-thanks").classList.add("hidden");
+      showScreen("screen-ended");
+    }
+
+    async function sendFeedback(helped) {
+      const res = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ helped }),
+      });
+      const data = await res.json();
+      document.getElementById("feedback-controls").classList.add("hidden");
+      const thanks = document.getElementById("feedback-thanks");
+      thanks.textContent =
+        `Obrigado pela avaliação anônima! (Total registrado: ${data.summary.total} | Ajudou: ${data.summary.helped_yes})`;
+      thanks.classList.remove("hidden");
+    }
+
+    function stopPolling() {
+      if (state.pollTimer !== null) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+      }
+    }
+
+    function resetToHome() {
+      stopPolling();
+      state.userId = null;
+      state.alias = null;
+      state.role = null;
+      state.sessionId = null;
+      state.partnerAlias = null;
+      state.lastMessageId = 0;
+      showScreen("screen-home");
+      loadHealth();
+    }
+
+    loadHealth();
+    setInterval(() => {
+      if (!document.getElementById("screen-home").classList.contains("hidden")) {
+        loadHealth();
+      }
+    }, 3000);
+  </script>
+</body>
+</html>

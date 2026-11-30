@@ -1,0 +1,63 @@
+"""Testes de anonimato e moderação automatizada (bloqueio de abuso e alerta CVV)."""
+
+import unittest
+
+from apoio_emocional.identity import UserRole, generate_anonymous_participant
+from apoio_emocional.moderation import CVV_PHONE, CVV_URL, moderate_message
+
+
+class TestIdentity(unittest.TestCase):
+    def test_generates_unique_anonymous_ids_without_pii(self) -> None:
+        student = generate_anonymous_participant(UserRole.ESTUDANTE)
+        listener = generate_anonymous_participant("ouvinte")
+
+        self.assertNotEqual(student.user_id, listener.user_id)
+        self.assertTrue(student.alias.startswith("EST-"))
+        self.assertTrue(listener.alias.startswith("OUV-"))
+        self.assertEqual(student.role, UserRole.ESTUDANTE)
+        self.assertEqual(listener.role, UserRole.OUVINTE)
+        # Garante que não existem campos pessoais na estrutura do participante
+        self.assertEqual(set(student.__dataclass_fields__.keys()), {"user_id", "alias", "role"})
+
+
+class TestModeration(unittest.TestCase):
+    def test_allows_safe_emotional_venting(self) -> None:
+        result = moderate_message(
+            "Estou muito ansioso com as provas desta semana e precisava conversar."
+        )
+        self.assertTrue(result.allowed)
+        self.assertFalse(result.abuse_detected)
+        self.assertFalse(result.risk_detected)
+        self.assertIsNone(result.risk_alert_message)
+
+    def test_blocks_empty_message(self) -> None:
+        result = moderate_message("   ")
+        self.assertFalse(result.allowed)
+        self.assertFalse(result.abuse_detected)
+
+    def test_blocks_abuse_and_leetspeak_evasion(self) -> None:
+        for text in ("Você é um idiota", "seu 1d10t4", "vai se fdp", "lixo humano"):
+            with self.subTest(text=text):
+                result = moderate_message(text)
+                self.assertFalse(result.allowed)
+                self.assertTrue(result.abuse_detected)
+                self.assertIsNotNone(result.feedback_message)
+
+    def test_triggers_cvv_risk_alert_on_crisis_keywords(self) -> None:
+        for text in (
+            "Não aguento mais viver, penso em suicídio",
+            "Às vezes acho que quero morrer",
+            "Estou pensando em me cortar hoje",
+        ):
+            with self.subTest(text=text):
+                result = moderate_message(text)
+                self.assertTrue(result.allowed)
+                self.assertTrue(result.risk_detected)
+                self.assertIsNotNone(result.risk_alert_message)
+                assert result.risk_alert_message is not None
+                self.assertIn(CVV_PHONE, result.risk_alert_message)
+                self.assertIn(CVV_URL, result.risk_alert_message)
+
+
+if __name__ == "__main__":
+    unittest.main()

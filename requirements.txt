@@ -1,0 +1,3 @@
+# O projeto funciona integralmente apenas com a biblioteca padrão do Python (3.10+).
+# Opcionalmente, instale 'cryptography' para usar Fernet (AES + HMAC) em vez do fallback stdlib:
+# cryptography>=42.0.0
