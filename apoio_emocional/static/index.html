@@ -330,8 +330,8 @@
         <button class="btn btn-danger" onclick="endSession()">Encerrar Sessão</button>
       </div>
 
-      <div id="risk-banner" class="alert-banner alert-risk hidden"></div>
-      <div id="abuse-banner" class="alert-banner alert-abuse hidden"></div>
+      <div id="risk-banner" class="alert-banner alert-risk hidden" role="alert"></div>
+      <div id="abuse-banner" class="alert-banner alert-abuse hidden" role="alert"></div>
 
       <div id="chat-box" class="chat-box" aria-live="polite"></div>
 
@@ -489,7 +489,25 @@
     function showRiskAlert(text) {
       if (!text) return;
       const banner = document.getElementById("risk-banner");
-      banner.innerHTML = `<strong>Protocolo de Segurança — Alerta de Risco:</strong> ${text}`;
+      banner.textContent = "";
+      const title = document.createElement("strong");
+      title.textContent = "Protocolo de Segurança — Alerta de Risco: ";
+      const body = document.createElement("span");
+      body.textContent = text + " ";
+      const phoneLink = document.createElement("a");
+      phoneLink.href = "tel:188";
+      phoneLink.textContent = "Ligar 188 (CVV)";
+      phoneLink.style.fontWeight = "700";
+      phoneLink.style.color = "inherit";
+      const sep = document.createTextNode(" • ");
+      const chatLink = document.createElement("a");
+      chatLink.href = "https://www.cvv.org.br";
+      chatLink.target = "_blank";
+      chatLink.rel = "noopener noreferrer";
+      chatLink.textContent = "Chat cvv.org.br";
+      chatLink.style.fontWeight = "700";
+      chatLink.style.color = "inherit";
+      banner.append(title, body, phoneLink, sep, chatLink);
       banner.classList.remove("hidden");
     }
 

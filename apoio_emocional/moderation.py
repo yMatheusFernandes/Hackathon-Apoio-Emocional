@@ -46,53 +46,124 @@ _RISK_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bquero\s+morrer\b",
         r"\bvou\s+morrer\b",
         r"\bdesejo\s+morrer\b",
+        r"\bprefiro\s+morrer\b",
+        r"\bvontade\s+de\s+morrer\b",
+        r"\bpensando\s+em\s+(?:morrer|me\s+matar)\b",
         r"\btirar\s+(?:a\s+)?minha\s+vida\b",
         r"\bacabar\s+com\s+(?:a\s+minha\s+vida|tudo)\b",
         r"\bnao\s+quero\s+mais\s+viver\b",
         r"\bnao\s+agu[e]?nto\s+mais\s+viver\b",
         r"\bdesistir\s+de\s+viver\b",
+        r"\bnao\s+faz\s+(?:mais\s+)?sentido\s+viver\b",
+        r"\bnao\s+vale\s+a\s+pena\s+viver\b",
+        r"\bsem\s+vontade\s+de\s+viver\b",
+        r"\bsem\s+razao\s+(?:para|pra)\s+viver\b",
+        r"\bdormir\s+e\s+nao\s+acordar\b",
+        r"\bnao\s+quero\s+acordar\b",
         r"\bautomutil\w*\b",
         r"\bme\s+cortar\b",
+        r"\bcortar\s+os\s+pulsos\b",
         r"\bme\s+machucar\b",
         r"\bme\s+ferir\b",
+        r"\bme\s+enforcar\b",
         r"\bmorrer\s+logo\b",
         r"\bmelhor\s+estar\s+mort[oa]\b",
-        r"\bsem\s+vontade\s+de\s+viver\b",
+        r"\bquero\s+(?:sumir|desaparecer)\s+(?:para|pra)\s+sempre\b",
     )
 )
 
-# Expressões de ofensas, xingamentos, assédio e discurso de ódio.
+# Expressões de palavrões, ofensas, xingamentos, assédio e discurso de ódio.
 _ABUSE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern)
     for pattern in (
-        r"\bidiota\w*\b",
-        r"\bimbecil\w*\b",
-        r"\bburr[oa]s?\b",
-        r"\botari[oa]s?\b",
-        r"\bbabaca\w*\b",
-        r"\barrombad[oa]s?\b",
+        # Palavrões explícitos e variações mascaradas (com * ou abreviações)
+        r"\bcaralh[oa]s?\b",
+        r"\bc\*ralh[oa]s?\b",
+        r"\bkrl\b",
+        r"\bpor+a+s?\b",
+        r"\bp\*r+a+s?\b",
+        r"\bmerda+s?\b",
+        r"\bm\*rda+s?\b",
+        r"\bbosta+s?\b",
+        r"\bb\*sta+s?\b",
+        r"\bfoda(?:\s*se)?\b",
+        r"\bfodase\b",
+        r"\bf\*d[ae](?:\s*se)?\b",
+        r"\bf[ou]d[ae]r\b",
+        r"\bf[ou]did[oa]s?\b",
+        r"\bvsf\b",
+        r"\bvtnc\b",
+        r"\bvtmnc\b",
+        r"\btnc\b",
+        r"\bpqp\b",
+        r"\bpnc\b",
         r"\bfilh[oa]\s+da\s+puta\b",
         r"\bfdps?\b",
-        r"\bputa\w*\b",
+        r"\bputa+s?\b",
+        r"\bp\*ta+s?\b",
+        r"\bputaria\b",
+        r"\bb[ou]ceta+s?\b",
+        r"\bb\*ceta+s?\b",
+        r"\bxoxota+s?\b",
+        r"\bxereca+s?\b",
+        r"\bpiroca+s?\b",
+        r"\bboquete+s?\b",
+        r"\bpunheta+s?\b",
+        r"\b(?:no|pro|teu|seu|meu|o|esse|pau\s+no)\s+cu\b",
+        r"\bcuz[a]?o+\b",
+        r"\bcuzinho\b",
+        # Xingamentos e ofensas pessoais
+        r"\bidi[o]+ta\w*\b",
+        r"\bimbecil\w*\b",
+        r"\bbur+o+s?\b",
+        r"\bbur+a+s?\b",
+        r"\botari[oa]s?\b",
+        r"\bbabaca\w*\b",
+        r"\btrouxa\w*\b",
+        r"\bpanaca\w*\b",
+        r"\bescrot[oa]s?\b",
+        r"\barrombad[oa]s?\b",
+        r"\bcorn[oa]s?\b",
+        r"\bchifrud[oa]s?\b",
         r"\bvagabund[oa]s?\b",
+        r"\bvadia+s?\b",
+        r"\bpiranha+s?\b",
+        r"\bbiscate+s?\b",
+        r"\bprostituta+s?\b",
         r"\bdesgracad[oa]s?\b",
-        r"\bmerda\b",
-        r"\bporra\b",
-        r"\bcaralho\b",
-        r"\bcuzao\b",
-        r"\bviado\w*\b",
-        r"\bbicha\w*\b",
-        r"\bsapatao\b",
-        r"\bpreto\s+imundo\b",
-        r"\bmacaco\b",
-        r"\bretardad[oa]s?\b",
-        r"\baleijad[oa]s?\b",
-        r"\bse\s+mata\b",
-        r"\bvai\s+morrer\b",
-        r"\bte\s+odeio\b",
+        r"\bdesgraca\b",
+        r"\bmaldit[oa]s?\b",
+        r"\bcretin[oa]s?\b",
+        r"\bcanalha+s?\b",
+        r"\bpilantra+s?\b",
+        r"\bverme+s?\b",
+        r"\bescoria\b",
+        r"\bnojent[oa]s?\b",
         r"\binutil\b",
         r"\blixo\s+humano\b",
         r"\bvoce\s+e\s+um\s+lixo\b",
+        r"\bseu\s+lixo\b",
+        r"\bsua\s+lixo\b",
+        # Discurso de ódio, preconceito e assédio direcionado
+        r"\bviad[oa]\w*\b",
+        r"\bbicha\w*\b",
+        r"\bsapatao\b",
+        r"\btraveco+s?\b",
+        r"\bboiola+s?\b",
+        r"\bpreto\s+imundo\b",
+        r"\bneguinho\s+imundo\b",
+        r"\bmacaco\b",
+        r"\bcrioulo\b",
+        r"\bretardad[oa]s?\b",
+        r"\baleijad[oa]s?\b",
+        r"\bmongoloid[eo]s?\b",
+        r"\bnazista+s?\b",
+        r"\bse\s+mata\b",
+        r"\bvai\s+se\s+matar\b",
+        r"\bvai\s+morrer\b",
+        r"\btomara\s+que\s+morra\b",
+        r"\bte\s+odeio\b",
+        r"\bninguem\s+gosta\s+de\s+voce\b",
     )
 )
 
@@ -109,23 +180,33 @@ class ModerationResult:
 
 
 def normalize_text(text: str) -> str:
-    """Normaliza texto removendo acentos, pontuações excessivas e leetspeak básico."""
+    """Normaliza texto removendo acentos, separadores de evasão e leetspeak."""
     lowered = text.lower()
     decomposed = unicodedata.normalize("NFD", lowered)
     without_accents = "".join(
         ch for ch in decomposed if unicodedata.category(ch) != "Mn"
     )
-    # Aplica leetspeak apenas quando dígitos/símbolos aparecem juntos de letras,
-    # preservando números isolados como "188".
-    tokens = []
+    tokens: list[str] = []
     for raw_token in without_accents.split():
-        if any("a" <= ch <= "z" for ch in raw_token):
-            tokens.append(raw_token.translate(_LEET_MAP))
+        # Remove pontuação de borda e junta siglas separadas por ponto/hífen (ex: f.d.p -> fdp).
+        trimmed = raw_token.strip(".,!?;:\"'()[]{}")
+        if any("a" <= ch <= "z" for ch in trimmed):
+            compact = re.sub(r"[.\-_/]+", "", trimmed)
+            translated = compact.translate(_LEET_MAP)
+            # Mantém '*' apenas no meio de palavras mascaradas (ex: p*rra), colapsa 3+ repetições.
+            collapsed = re.sub(r"([a-z])\1{2,}", r"\1", translated)
+            tokens.append(collapsed)
         else:
-            tokens.append(raw_token)
+            tokens.append(trimmed)
     joined = " ".join(tokens)
-    cleaned = re.sub(r"[^a-z0-9\s]", " ", joined)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"[^a-z0-9*\s]", " ", joined)
+    collapsed_spaces = re.sub(r"\s+", " ", cleaned).strip()
+    # Junta sequências de 3+ letras isoladas separadas por espaço (ex: "f d p" -> "fdp").
+    return re.sub(
+        r"\b(?:[a-z]\s+){2,}[a-z]\b",
+        lambda m: m.group(0).replace(" ", ""),
+        collapsed_spaces,
+    )
 
 
 def moderate_message(text: str) -> ModerationResult:

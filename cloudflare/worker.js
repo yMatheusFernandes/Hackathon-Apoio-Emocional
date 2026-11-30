@@ -35,49 +35,117 @@ const RISK_PATTERNS = [
   /\bquero\s+morrer\b/,
   /\bvou\s+morrer\b/,
   /\bdesejo\s+morrer\b/,
+  /\bprefiro\s+morrer\b/,
+  /\bvontade\s+de\s+morrer\b/,
+  /\bpensando\s+em\s+(?:morrer|me\s+matar)\b/,
   /\btirar\s+(?:a\s+)?minha\s+vida\b/,
   /\bacabar\s+com\s+(?:a\s+minha\s+vida|tudo)\b/,
   /\bnao\s+quero\s+mais\s+viver\b/,
   /\bnao\s+agu[e]?nto\s+mais\s+viver\b/,
   /\bdesistir\s+de\s+viver\b/,
+  /\bnao\s+faz\s+(?:mais\s+)?sentido\s+viver\b/,
+  /\bnao\s+vale\s+a\s+pena\s+viver\b/,
+  /\bsem\s+vontade\s+de\s+viver\b/,
+  /\bsem\s+razao\s+(?:para|pra)\s+viver\b/,
+  /\bdormir\s+e\s+nao\s+acordar\b/,
+  /\bnao\s+quero\s+acordar\b/,
   /\bautomutil\w*\b/,
   /\bme\s+cortar\b/,
+  /\bcortar\s+os\s+pulsos\b/,
   /\bme\s+machucar\b/,
   /\bme\s+ferir\b/,
+  /\bme\s+enforcar\b/,
   /\bmorrer\s+logo\b/,
   /\bmelhor\s+estar\s+mort[oa]\b/,
-  /\bsem\s+vontade\s+de\s+viver\b/,
+  /\bquero\s+(?:sumir|desaparecer)\s+(?:para|pra)\s+sempre\b/,
 ];
 
 const ABUSE_PATTERNS = [
-  /\bidi[o]ta\w*\b/,
-  /\bimbecil\w*\b/,
-  /\bburr[oa]s?\b/,
-  /\botari[oa]s?\b/,
-  /\bbabaca\w*\b/,
-  /\barrombad[oa]s?\b/,
+  /\bcaralh[oa]s?\b/,
+  /\bc\*ralh[oa]s?\b/,
+  /\bkrl\b/,
+  /\bpor+a+s?\b/,
+  /\bp\*r+a+s?\b/,
+  /\bmerda+s?\b/,
+  /\bm\*rda+s?\b/,
+  /\bbosta+s?\b/,
+  /\bb\*sta+s?\b/,
+  /\bfoda(?:\s*se)?\b/,
+  /\bfodase\b/,
+  /\bf\*d[ae](?:\s*se)?\b/,
+  /\bf[ou]d[ae]r\b/,
+  /\bf[ou]did[oa]s?\b/,
+  /\bvsf\b/,
+  /\bvtnc\b/,
+  /\bvtmnc\b/,
+  /\btnc\b/,
+  /\bpqp\b/,
+  /\bpnc\b/,
   /\bfilh[oa]\s+da\s+puta\b/,
   /\bfdps?\b/,
-  /\bputa\w*\b/,
+  /\bputa+s?\b/,
+  /\bp\*ta+s?\b/,
+  /\bputaria\b/,
+  /\bb[ou]ceta+s?\b/,
+  /\bb\*ceta+s?\b/,
+  /\bxoxota+s?\b/,
+  /\bxereca+s?\b/,
+  /\bpiroca+s?\b/,
+  /\bboquete+s?\b/,
+  /\bpunheta+s?\b/,
+  /\b(?:no|pro|teu|seu|meu|o|esse|pau\s+no)\s+cu\b/,
+  /\bcuz[a]?o+\b/,
+  /\bcuzinho\b/,
+  /\bidi[o]+ta\w*\b/,
+  /\bimbecil\w*\b/,
+  /\bbur+o+s?\b/,
+  /\bbur+a+s?\b/,
+  /\botari[oa]s?\b/,
+  /\bbabaca\w*\b/,
+  /\btrouxa\w*\b/,
+  /\bpanaca\w*\b/,
+  /\bescrot[oa]s?\b/,
+  /\barrombad[oa]s?\b/,
+  /\bcorn[oa]s?\b/,
+  /\bchifrud[oa]s?\b/,
   /\bvagabund[oa]s?\b/,
+  /\bvadia+s?\b/,
+  /\bpiranha+s?\b/,
+  /\bbiscate+s?\b/,
+  /\bprostituta+s?\b/,
   /\bdesgracad[oa]s?\b/,
-  /\bmerda\b/,
-  /\bporra\b/,
-  /\bcaralho\b/,
-  /\bcuzao\b/,
-  /\bviado\w*\b/,
-  /\bbicha\w*\b/,
-  /\bsapatao\b/,
-  /\bpreto\s+imundo\b/,
-  /\bmacaco\b/,
-  /\bretardad[oa]s?\b/,
-  /\baleijad[oa]s?\b/,
-  /\bse\s+mata\b/,
-  /\bvai\s+morrer\b/,
-  /\bte\s+odeio\b/,
+  /\bdesgraca\b/,
+  /\bmaldit[oa]s?\b/,
+  /\bcretin[oa]s?\b/,
+  /\bcanalha+s?\b/,
+  /\bpilantra+s?\b/,
+  /\bverme+s?\b/,
+  /\bescoria\b/,
+  /\bnojent[oa]s?\b/,
   /\binutil\b/,
   /\blixo\s+humano\b/,
   /\bvoce\s+e\s+um\s+lixo\b/,
+  /\bseu\s+lixo\b/,
+  /\bsua\s+lixo\b/,
+  /\bviad[oa]\w*\b/,
+  /\bbicha\w*\b/,
+  /\bsapatao\b/,
+  /\btraveco+s?\b/,
+  /\bboiola+s?\b/,
+  /\bpreto\s+imundo\b/,
+  /\bneguinho\s+imundo\b/,
+  /\bmacaco\b/,
+  /\bcrioulo\b/,
+  /\bretardad[oa]s?\b/,
+  /\baleijad[oa]s?\b/,
+  /\bmongoloid[eo]s?\b/,
+  /\bnazista+s?\b/,
+  /\bse\s+mata\b/,
+  /\bvai\s+se\s+matar\b/,
+  /\bvai\s+morrer\b/,
+  /\btomara\s+que\s+morra\b/,
+  /\bte\s+odeio\b/,
+  /\bninguem\s+gosta\s+de\s+voce\b/,
 ];
 
 const CIPHER_BACKEND = "webcrypto-aes-256-gcm";
@@ -186,21 +254,28 @@ function normalizeText(text) {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
 
-  const tokens = withoutAccents.split(/\s+/).filter(Boolean).map((token) => {
-    if (/[a-z]/.test(token)) {
-      return token
+  const tokens = withoutAccents.split(/\s+/).filter(Boolean).map((rawToken) => {
+    const trimmed = rawToken.replace(/^[.,!?;:"'()[\]{}]+|[.,!?;:"'()[\]{}]+$/g, "");
+    if (/[a-z]/.test(trimmed)) {
+      const compact = trimmed.replace(/[.\-_/]+/g, "");
+      const translated = compact
         .split("")
         .map((ch) => LEET_MAP[ch] ?? ch)
         .join("");
+      return translated.replace(/([a-z])\1{2,}/g, "$1");
     }
-    return token;
+    return trimmed;
   });
 
-  return tokens
+  const collapsedSpaces = tokens
     .join(" ")
-    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/[^a-z0-9*\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+  return collapsedSpaces.replace(/\b(?:[a-z]\s+){2,}[a-z]\b/g, (match) =>
+    match.replace(/\s+/g, "")
+  );
 }
 
 function moderateMessage(text) {

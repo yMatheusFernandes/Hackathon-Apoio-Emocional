@@ -22,21 +22,39 @@ class TestIdentity(unittest.TestCase):
 
 class TestModeration(unittest.TestCase):
     def test_allows_safe_emotional_venting(self) -> None:
-        result = moderate_message(
-            "Estou muito ansioso com as provas desta semana e precisava conversar."
-        )
-        self.assertTrue(result.allowed)
-        self.assertFalse(result.abuse_detected)
-        self.assertFalse(result.risk_detected)
-        self.assertIsNone(result.risk_alert_message)
+        for text in (
+            "Estou muito ansioso com as provas desta semana e precisava conversar.",
+            "Sinto muita culpa e medo de decepcionar minha família na escola.",
+            "Meu computador travou no meio do curso e fiquei desesperado.",
+        ):
+            with self.subTest(text=text):
+                result = moderate_message(text)
+                self.assertTrue(result.allowed)
+                self.assertFalse(result.abuse_detected)
+                self.assertFalse(result.risk_detected)
+                self.assertIsNone(result.risk_alert_message)
 
     def test_blocks_empty_message(self) -> None:
         result = moderate_message("   ")
         self.assertFalse(result.allowed)
         self.assertFalse(result.abuse_detected)
 
-    def test_blocks_abuse_and_leetspeak_evasion(self) -> None:
-        for text in ("Você é um idiota", "seu 1d10t4", "vai se fdp", "lixo humano"):
+    def test_blocks_abuse_profanity_and_evasion(self) -> None:
+        for text in (
+            "Você é um idiota",
+            "seu 1d10t4",
+            "vai se fdp",
+            "lixo humano",
+            "seu f.d.p",
+            "p*rra nenhuma",
+            "c@r@lho",
+            "porraaaaa vai se f0d3r",
+            "f d p",
+            "vai tomar no cu",
+            "vtnc seu babaca",
+            "que merda é essa, seu trouxa",
+            "foda-se você é um arrombado",
+        ):
             with self.subTest(text=text):
                 result = moderate_message(text)
                 self.assertFalse(result.allowed)
@@ -48,6 +66,8 @@ class TestModeration(unittest.TestCase):
             "Não aguento mais viver, penso em suicídio",
             "Às vezes acho que quero morrer",
             "Estou pensando em me cortar hoje",
+            "Sinto vontade de morrer, minha vida não faz mais sentido viver",
+            "Quero dormir e não acordar nunca mais",
         ):
             with self.subTest(text=text):
                 result = moderate_message(text)
