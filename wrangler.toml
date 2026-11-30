@@ -14,7 +14,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "apoio-emocional-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "2bfecb0e-0e56-4e68-8a0e-39951cc00d84"
 migrations_dir = "cloudflare/migrations"
 
 # Opcional: habilite um bucket R2 para gravar um arquivo .json individual
