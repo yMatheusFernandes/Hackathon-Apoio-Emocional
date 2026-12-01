@@ -156,21 +156,23 @@ const RATE_LIMIT_MAX_MESSAGES = 8;
 const RATE_LIMIT_WINDOW_SECONDS = 10;
 
 const SESSION_TOPICS = {
+  nao_definido: "Não definido",
   geral: "Desabafo Geral",
   estudos: "Provas e Estudos",
   ansiedade: "Ansiedade e Estresse",
   familia: "Pressão Familiar / Pessoal",
   solidao: "Solidão e Convivência",
+  outro: "Outro assunto",
 };
 
 function normalizeTopic(rawTopic) {
-  if (!rawTopic) return "geral";
+  if (!rawTopic) return "nao_definido";
   const key = String(rawTopic).trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(SESSION_TOPICS, key) ? key : "geral";
+  return Object.prototype.hasOwnProperty.call(SESSION_TOPICS, key) ? key : "nao_definido";
 }
 
 function topicLabel(topic) {
-  return SESSION_TOPICS[topic] || SESSION_TOPICS.geral;
+  return SESSION_TOPICS[topic] || SESSION_TOPICS.nao_definido;
 }
 
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
@@ -672,7 +674,7 @@ async function handleJoin(request, env) {
       participant.role === "estudante" ? participantTopic : normalizeTopic(partner.topic);
     const listenerTopic =
       participant.role === "ouvinte" ? participantTopic : normalizeTopic(partner.topic);
-    const chosenTopic = studentTopic !== "geral" ? studentTopic : listenerTopic;
+    const chosenTopic = studentTopic !== "nao_definido" ? studentTopic : listenerTopic;
 
     const studentPk =
       participant.role === "estudante" ? publicKey : partner.public_key || null;

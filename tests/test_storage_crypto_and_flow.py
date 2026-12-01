@@ -341,9 +341,10 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
                 ended["summary"]["summary_id"],
             )
 
-            # Segunda sessão testando denúncia silenciosa (/api/report)
+            # Segunda sessão testando tema neutro padrão + denúncia silenciosa (/api/report)
             s2 = request_json("POST", "/api/join", {"role": "estudante"})
-            l2 = request_json("POST", "/api/join", {"role": "ouvinte"})
+            l2 = request_json("POST", "/api/join", {"role": "ouvinte", "topic": "outro"})
+            self.assertEqual(l2["topic"], "outro")
             reported = request_json(
                 "POST",
                 "/api/report",

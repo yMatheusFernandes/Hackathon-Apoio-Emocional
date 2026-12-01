@@ -696,11 +696,13 @@
       <div class="topic-picker">
         <label>Tema da conversa (opcional e 100% anônimo):</label>
         <div class="topic-chips" id="topic-chips" role="group" aria-label="Tema da conversa">
-          <button type="button" class="topic-chip" data-topic="geral" aria-pressed="true" onclick="selectTopic('geral')">Desabafo Geral</button>
+          <button type="button" class="topic-chip" data-topic="nao_definido" aria-pressed="true" onclick="selectTopic('nao_definido')">Não definir</button>
+          <button type="button" class="topic-chip" data-topic="geral" aria-pressed="false" onclick="selectTopic('geral')">Desabafo Geral</button>
           <button type="button" class="topic-chip" data-topic="estudos" aria-pressed="false" onclick="selectTopic('estudos')">Provas e Estudos</button>
           <button type="button" class="topic-chip" data-topic="ansiedade" aria-pressed="false" onclick="selectTopic('ansiedade')">Ansiedade e Estresse</button>
           <button type="button" class="topic-chip" data-topic="familia" aria-pressed="false" onclick="selectTopic('familia')">Pressão Familiar / Pessoal</button>
           <button type="button" class="topic-chip" data-topic="solidao" aria-pressed="false" onclick="selectTopic('solidao')">Solidão e Convivência</button>
+          <button type="button" class="topic-chip" data-topic="outro" aria-pressed="false" onclick="selectTopic('outro')">Outro assunto</button>
         </div>
       </div>
 
@@ -953,7 +955,7 @@
       userId: null,
       alias: null,
       role: null,
-      topic: "geral",
+      topic: "nao_definido",
       sessionId: null,
       partnerAlias: null,
       lastMessageId: 0,
@@ -1559,7 +1561,7 @@
       } else {
         document.getElementById("queue-alias").textContent = state.alias;
         document.getElementById("queue-info").textContent =
-          `Posição na fila: ${data.queue_position}. Tema: ${data.topic_label || "Desabafo Geral"}. Aguardando participante compatível...`;
+          `Posição na fila: ${data.queue_position}. Tema: ${data.topic_label || "Não definido"}. Aguardando participante compatível...`;
         showScreen("screen-queue");
         startPollingQueue();
       }
@@ -1581,7 +1583,7 @@
           );
         } else if (data.status === "waiting") {
           document.getElementById("queue-info").textContent =
-            `Posição na fila: ${data.queue_position} • Tema: ${data.topic_label || "Desabafo Geral"} (Estudantes: ${data.waiting_students} | Ouvintes: ${data.waiting_listeners})`;
+            `Posição na fila: ${data.queue_position} • Tema: ${data.topic_label || "Não definido"} (Estudantes: ${data.waiting_students} | Ouvintes: ${data.waiting_listeners})`;
         }
       }, 1200);
     }
@@ -1609,7 +1611,7 @@
 
       document.getElementById("chat-self-badge").textContent = `Você: ${state.alias}`;
       document.getElementById("chat-partner-badge").textContent = `Par: ${partnerAlias}`;
-      document.getElementById("chat-topic-badge").textContent = `Tema: ${topicLabelText || "Desabafo Geral"}`;
+      document.getElementById("chat-topic-badge").textContent = `Tema: ${topicLabelText || "Não definido"}`;
       document.getElementById("chat-crypto-badge").textContent = state.e2eeSharedKey
         ? "E2EE: ECDH P-256 + AES-GCM"
         : `Cifra: ${cipherBackend || "ativa"}`;

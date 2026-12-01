@@ -154,9 +154,9 @@ class SupportNetworkManager:
             return None
         student = self._student_queue.popleft()
         listener = self._listener_queue.popleft()
-        student_topic = self._user_topic.get(student.user_id, "geral")
-        listener_topic = self._user_topic.get(listener.user_id, "geral")
-        chosen_topic = student_topic if student_topic != "geral" else listener_topic
+        student_topic = self._user_topic.get(student.user_id, "nao_definido")
+        listener_topic = self._user_topic.get(listener.user_id, "nao_definido")
+        chosen_topic = student_topic if student_topic != "nao_definido" else listener_topic
         student_pk = self._user_public_key.get(student.user_id)
         listener_pk = self._user_public_key.get(listener.user_id)
         session_id = uuid.uuid4().hex
