@@ -745,21 +745,26 @@
       <p id="queue-info" style="color: var(--muted);"></p>
 
       <div class="breathing-card" aria-live="polite">
-        <div style="font-weight: 700; color: var(--primary-dark); font-size: 0.96rem;">
+        <div id="breathing-title" style="font-weight: 700; color: var(--primary-dark); font-size: 0.96rem;">
           Respiração Guiada enquanto aguarda (4-4-6)
         </div>
-        <p style="margin: 4px 0 8px; font-size: 0.84rem; color: var(--muted);">
+        <p id="breathing-subtitle" style="margin: 4px 0 8px; font-size: 0.84rem; color: var(--muted);">
           Acompanhe o círculo no seu ritmo para desacelerar os batimentos.
         </p>
         <div class="breathing-circle-wrap">
           <div id="breathing-circle" class="breathing-circle">Inspire</div>
         </div>
-        <div id="breathing-step-text" style="font-weight: 600; color: var(--primary-dark); margin-bottom: 8px;">
+        <div id="breathing-step-text" style="font-weight: 600; color: var(--primary-dark); margin-bottom: 10px;">
           Inspire devagar por 4 segundos
         </div>
-        <button type="button" id="breathing-toggle" class="btn btn-secondary" style="min-height: 36px; padding: 6px 12px; font-size: 0.82rem;" onclick="toggleBreathing()">
-          Pausar exercício
-        </button>
+        <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;">
+          <button type="button" id="breathing-toggle" class="btn btn-secondary" style="min-height: 36px; padding: 6px 12px; font-size: 0.82rem;" onclick="toggleBreathing()">
+            Pausar exercício
+          </button>
+          <button type="button" id="ambient-audio-toggle" class="btn btn-secondary" aria-pressed="false" style="min-height: 36px; padding: 6px 12px; font-size: 0.82rem;" onclick="toggleAmbientAudio()">
+            Som relaxante: Desligado
+          </button>
+        </div>
       </div>
 
       <div class="notice-box">
@@ -936,6 +941,9 @@
       ecdhPrivateKey: null,
       e2eeSharedKey: null,
       lastTypingSentAt: 0,
+      ambientAudioEnabled: false,
+      ambientAudioCtx: null,
+      ambientMasterGain: null,
     };
 
     const CLIENT_CVV_ALERT =
@@ -1281,14 +1289,140 @@
       }
     }
 
+    function updateBreathingCopyForRole() {
+      const titleEl = document.getElementById("breathing-title");
+      const subEl = document.getElementById("breathing-subtitle");
+      if (state.role === "ouvinte") {
+        titleEl.textContent = "Preparação para Escuta Empática (4-4-6)";
+        subEl.textContent =
+          "Respire fundo antes de começar para acolher com calma, presença e sem pressa.";
+      } else {
+        titleEl.textContent = "Respiração Guiada enquanto aguarda (4-4-6)";
+        subEl.textContent =
+          "Acompanhe o círculo no seu ritmo para desacelerar os batimentos.";
+      }
+    }
+
+    function updateAmbientButtonUI() {
+      const btn = document.getElementById("ambient-audio-toggle");
+      if (!btn) return;
+      btn.setAttribute("aria-pressed", state.ambientAudioEnabled ? "true" : "false");
+      btn.textContent = state.ambientAudioEnabled
+        ? "Som relaxante: Ligado"
+        : "Som relaxante: Desligado";
+      btn.style.background = state.ambientAudioEnabled ? "var(--primary-soft)" : "";
+      btn.style.color = state.ambientAudioEnabled ? "var(--primary-dark)" : "";
+    }
+
+    function startAmbientAudio() {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return false;
+      stopAmbientAudio(false);
+
+      const ctx = new AudioCtx();
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.0001, ctx.currentTime);
+      master.gain.exponentialRampToValueAtTime(0.055, ctx.currentTime + 1.8);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(480, ctx.currentTime);
+
+      // Acorde suave em Lá maior / Lá sus2 com batimento lento para relaxamento
+      const freqs = [220.0, 277.18, 329.63];
+      const oscs = freqs.map((freq) => {
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, ctx.currentTime);
+        const voiceGain = ctx.createGain();
+        voiceGain.gain.setValueAtTime(0.32, ctx.currentTime);
+        osc.connect(voiceGain);
+        voiceGain.connect(filter);
+        osc.start();
+        return osc;
+      });
+
+      // Modulação bem lenta (~0.08 Hz) acompanhando o ritmo respiratório
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      lfo.type = "sine";
+      lfo.frequency.setValueAtTime(0.08, ctx.currentTime);
+      lfoGain.gain.setValueAtTime(140, ctx.currentTime);
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+      lfo.start();
+
+      filter.connect(master);
+      master.connect(ctx.destination);
+
+      state.ambientAudioCtx = { ctx, oscs: [...oscs, lfo] };
+      state.ambientMasterGain = master;
+      state.ambientAudioEnabled = true;
+      updateAmbientButtonUI();
+      return true;
+    }
+
+    function stopAmbientAudio(playPairingChime = false) {
+      const active = state.ambientAudioCtx;
+      const master = state.ambientMasterGain;
+      const wasEnabled = state.ambientAudioEnabled;
+      state.ambientAudioEnabled = false;
+      state.ambientAudioCtx = null;
+      state.ambientMasterGain = null;
+      updateAmbientButtonUI();
+
+      if (!active) return;
+      const { ctx, oscs } = active;
+      try {
+        const now = ctx.currentTime;
+        if (master) {
+          master.gain.cancelScheduledValues(now);
+          master.gain.setValueAtTime(Math.max(master.gain.value, 0.0001), now);
+          master.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+        }
+        if (playPairingChime && wasEnabled) {
+          [523.25, 659.25].forEach((freq, i) => {
+            const chime = ctx.createOscillator();
+            const cGain = ctx.createGain();
+            chime.type = "sine";
+            chime.frequency.setValueAtTime(freq, now + i * 0.14);
+            cGain.gain.setValueAtTime(0.0001, now + i * 0.14);
+            cGain.gain.exponentialRampToValueAtTime(0.05, now + i * 0.14 + 0.04);
+            cGain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.55);
+            chime.connect(cGain);
+            cGain.connect(ctx.destination);
+            chime.start(now + i * 0.14);
+            chime.stop(now + i * 0.14 + 0.6);
+          });
+        }
+        setTimeout(() => {
+          for (const osc of oscs) {
+            try { osc.stop(); } catch (_) {}
+          }
+          ctx.close().catch(() => {});
+        }, playPairingChime && wasEnabled ? 800 : 500);
+      } catch (_) {}
+    }
+
+    function toggleAmbientAudio() {
+      if (state.ambientAudioEnabled) {
+        stopAmbientAudio(false);
+      } else {
+        startAmbientAudio();
+      }
+    }
+
     function showScreen(screenId) {
       for (const id of ["screen-home", "screen-queue", "screen-chat", "screen-ended"]) {
         document.getElementById(id).classList.toggle("hidden", id !== screenId);
       }
       if (screenId === "screen-queue") {
+        updateBreathingCopyForRole();
+        updateAmbientButtonUI();
         startBreathing();
       } else {
         stopBreathing();
+        stopAmbientAudio(screenId === "screen-chat");
       }
     }
 
