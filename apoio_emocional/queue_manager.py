@@ -49,6 +49,8 @@ class EndSessionResult:
     purged_messages: int
     remaining_messages: int
     summary: SessionSummary | None = None
+    ended_by_role: str | None = None
+    ended_reason: str = "normal"
 
 
 class SupportNetworkManager:
@@ -73,6 +75,7 @@ class SupportNetworkManager:
         self._user_public_key: dict[str, str] = {}
         self._user_session: dict[str, str] = {}
         self._ended_sessions_for_user: dict[str, str] = {}
+        self._ended_session_meta: dict[str, dict[str, str]] = {}
         self._typing_until: dict[tuple[str, str], float] = {}
         self._rate_windows: dict[str, deque[float]] = {}
 
@@ -86,12 +89,28 @@ class SupportNetworkManager:
             expired_ids = self._storage.purge_expired_sessions(self._inactivity_timeout_seconds)
             if expired_ids:
                 expired_set = set(expired_ids)
+                for sid in expired_ids:
+                    self._ended_session_meta[sid] = {
+                        "ended_by_role": "sistema",
+                        "ended_reason": "expired_inactivity",
+                    }
                 for uid, sid in list(self._user_session.items()):
                     if sid in expired_set:
                         self._user_session.pop(uid, None)
                         self._ended_sessions_for_user[uid] = sid
                         self._typing_until.pop((sid, uid), None)
             return expired_ids
+
+    def get_ended_session_meta(self, session_id: str) -> dict[str, str | None]:
+        """Retorna metadados efêmeros de quem encerrou a sessão (sem PII)."""
+        with self._lock:
+            meta = self._ended_session_meta.get(session_id)
+            if meta is None:
+                return {"ended_by_role": None, "ended_reason": "normal"}
+            return {
+                "ended_by_role": meta.get("ended_by_role"),
+                "ended_reason": meta.get("ended_reason", "normal"),
+            }
 
     def _check_rate_limit_locked(self, actor_id: str) -> None:
         now = time.time()
@@ -373,6 +392,7 @@ class SupportNetworkManager:
             if requester_id not in (session.student_id, session.listener_id):
                 raise PermissionError("Apenas participantes da sessão podem encerrá-la.")
 
+            actor_role = "estudante" if requester_id == session.student_id else "ouvinte"
             purged = self._storage.end_session(session_id, reason=reason)
             remaining = self._storage.count_raw_messages(session_id)
             summary = self._storage.get_summary_for_session(session_id)
@@ -382,12 +402,18 @@ class SupportNetworkManager:
             self._typing_until.pop((session_id, session.listener_id), None)
             self._ended_sessions_for_user[session.student_id] = session_id
             self._ended_sessions_for_user[session.listener_id] = session_id
+            self._ended_session_meta[session_id] = {
+                "ended_by_role": actor_role,
+                "ended_reason": reason,
+            }
 
             return EndSessionResult(
                 session_id=session_id,
                 purged_messages=purged,
                 remaining_messages=remaining,
                 summary=summary,
+                ended_by_role=actor_role,
+                ended_reason=reason,
             )
 
     def report_and_end_session(self, session_id: str, requester_id: str) -> EndSessionResult:

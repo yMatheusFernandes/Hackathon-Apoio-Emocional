@@ -927,17 +927,37 @@
       </form>
     </section>
 
-    <!-- TELA 4: ENCERRAMENTO E AVALIAÇÃO ANÔNIMA -->
+    <!-- TELA 4: ENCERRAMENTO (ESTUDANTE vs OUVINTE) -->
     <section id="screen-ended" class="card hidden">
-      <h2>Sessão Encerrada com Segurança</h2>
+      <h2 id="ended-title">Sessão Encerrada com Segurança</h2>
       <div id="ended-summary" class="notice-box"></div>
-      <h3>Avaliação Anônima</h3>
-      <p>Esta conversa ajudou? (Sua resposta não possui vínculo com você ou com o chat.)</p>
-      <div id="feedback-controls" class="feedback-actions">
-        <button class="btn btn-primary" onclick="sendFeedback(true)">Sim, ajudou</button>
-        <button class="btn btn-secondary" onclick="sendFeedback(false)">Não ajudou</button>
+
+      <!-- Apenas para o Estudante -->
+      <div id="ended-feedback-section" class="hidden">
+        <h3>Avaliação Anônima</h3>
+        <p>Esta conversa ajudou? (Sua resposta não possui vínculo com você ou com o chat.)</p>
+        <div id="feedback-controls" class="feedback-actions">
+          <button class="btn btn-primary" onclick="sendFeedback(true)">Sim, ajudou</button>
+          <button class="btn btn-secondary" onclick="sendFeedback(false)">Não ajudou</button>
+        </div>
+        <p id="feedback-thanks" class="hidden" style="color: var(--primary-dark); font-weight: 600;"></p>
       </div>
-      <p id="feedback-thanks" class="hidden" style="color: var(--primary-dark); font-weight: 600;"></p>
+
+      <!-- Apenas para o Ouvinte -->
+      <div id="ended-listener-section" class="hidden">
+        <div class="listener-guide" style="margin-bottom: 16px;">
+          <strong style="display: block; color: var(--accent); margin-bottom: 6px;">
+            Obrigado pela sua escuta e acolhimento!
+          </strong>
+          <p style="margin: 0 0 6px;">
+            Sua disponibilidade voluntária faz diferença real na saúde emocional da comunidade estudantil.
+          </p>
+          <p style="margin: 0; color: var(--muted);">
+            <strong>Cuide também de você:</strong> se o atendimento foi intenso, faça uma pausa e respire fundo. Caso precise de apoio profissional, o <strong>CVV (188)</strong> e a assistência estudantil do campus também estão disponíveis para você.
+          </p>
+        </div>
+      </div>
+
       <button class="btn btn-secondary" onclick="resetToHome()">Iniciar Nova Sessão</button>
     </section>
   </main>
@@ -1833,7 +1853,11 @@
         const res = await fetch(url);
         const data = await res.json();
         if (!data.active) {
-          finishEndedScreen("A sessão foi encerrada (ou expirou por inatividade) e todo o histórico foi apagado.");
+          finishEndedScreen(
+            buildPeerEndedSummary(data.ended_by_role, data.ended_reason),
+            data.ended_by_role,
+            data.ended_reason
+          );
           return;
         }
         renderTypingIndicator(Boolean(data.partner_typing));
@@ -1977,7 +2001,9 @@
       const data = await res.json();
       if (res.ok) {
         finishEndedScreen(
-          `Sessão encerrada por segurança (${data.purged_messages} mensagem(ns) apagada(s) definitivamente) e alerta anônimo registrado sem expor identidades ou conteúdo.`
+          `Você encerrou a conversa por segurança (${data.purged_messages} mensagem(ns) apagada(s) definitivamente) e um alerta anônimo foi registrado sem expor identidades ou conteúdo.`,
+          data.ended_by_role || state.role,
+          data.ended_reason || "reported"
         );
       } else {
         finishEndedScreen("Sessão encerrada com segurança.");
@@ -2004,16 +2030,33 @@
           ? ` Resumo anônimo gravado no banco leve (ID ${data.summary.summary_id}, duração ${data.summary.duration_seconds.toFixed(1)}s).`
           : "";
         finishEndedScreen(
-          `Histórico apagado com sucesso (${data.purged_messages} mensagem(ns) removida(s); ` +
-          `${data.remaining_messages} restante(s) no armazenamento temporário) e chave criptográfica destruída.` +
-          summaryInfo
+          `Você encerrou a sessão com segurança (${data.purged_messages} mensagem(ns) removida(s); ` +
+          `${data.remaining_messages} restante(s) no armazenamento temporário) e a chave criptográfica foi destruída.` +
+          summaryInfo,
+          data.ended_by_role || state.role,
+          data.ended_reason || "normal"
         );
       } else {
         finishEndedScreen("Sessão encerrada e histórico descartado.");
       }
     }
 
-    function finishEndedScreen(summaryText) {
+    function buildPeerEndedSummary(endedByRole, endedReason) {
+      if (endedByRole === "sistema" || endedReason === "expired_inactivity") {
+        return "A sessão foi encerrada automaticamente por inatividade (30 min) e todo o histórico e a chave foram apagados.";
+      }
+      if (endedByRole === "estudante" || endedByRole === "ouvinte") {
+        const actor = endedByRole === "estudante" ? "O Estudante" : "O Ouvinte";
+        const aliasSuffix = state.partnerAlias ? ` (${state.partnerAlias})` : "";
+        if (endedReason === "reported") {
+          return `${actor}${aliasSuffix} encerrou a conversa por segurança. Todo o histórico foi apagado definitivamente e a chave foi destruída.`;
+        }
+        return `${actor}${aliasSuffix} encerrou a conversa. Todo o histórico foi apagado definitivamente e a chave foi destruída.`;
+      }
+      return "A sessão foi encerrada e todo o histórico foi apagado definitivamente.";
+    }
+
+    function finishEndedScreen(summaryText, endedByRole = null, endedReason = "normal") {
       stopPolling();
       closeReportModal();
       state.sessionId = null;
@@ -2025,7 +2068,25 @@
       }
       state.lastTypingSentAt = 0;
       renderTypingIndicator(false);
+
+      const titleEl = document.getElementById("ended-title");
+      if (endedByRole === "sistema" || endedReason === "expired_inactivity") {
+        titleEl.textContent = "Sessão Encerrada por Inatividade";
+      } else if (endedByRole && endedByRole === state.role) {
+        titleEl.textContent = "Você Encerrou a Sessão";
+      } else if (endedByRole === "estudante") {
+        titleEl.textContent = "Conversa Encerrada pelo Estudante";
+      } else if (endedByRole === "ouvinte") {
+        titleEl.textContent = "Conversa Encerrada pelo Ouvinte";
+      } else {
+        titleEl.textContent = "Sessão Encerrada com Segurança";
+      }
+
       document.getElementById("ended-summary").textContent = summaryText;
+
+      const isStudent = state.role === "estudante";
+      document.getElementById("ended-feedback-section").classList.toggle("hidden", !isStudent);
+      document.getElementById("ended-listener-section").classList.toggle("hidden", isStudent);
       document.getElementById("feedback-controls").classList.remove("hidden");
       document.getElementById("feedback-thanks").classList.add("hidden");
       showScreen("screen-ended");

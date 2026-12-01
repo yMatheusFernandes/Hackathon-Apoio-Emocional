@@ -155,9 +155,17 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                 manager.cleanup_expired_sessions()
                 session = manager.storage.get_session(session_id)
                 if session is None:
+                    ended_meta = manager.get_ended_session_meta(session_id)
                     self._send_json(
                         HTTPStatus.OK,
-                        {"active": False, "messages": [], "risk_alert_message": None, "partner_typing": False},
+                        {
+                            "active": False,
+                            "messages": [],
+                            "risk_alert_message": None,
+                            "partner_typing": False,
+                            "ended_by_role": ended_meta["ended_by_role"],
+                            "ended_reason": ended_meta["ended_reason"],
+                        },
                     )
                     return
 
@@ -351,6 +359,8 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                         "session_id": ended.session_id,
                         "purged_messages": ended.purged_messages,
                         "remaining_messages": ended.remaining_messages,
+                        "ended_by_role": ended.ended_by_role,
+                        "ended_reason": ended.ended_reason,
                         "summary": ended.summary.to_dict() if ended.summary is not None else None,
                     },
                 )
@@ -374,6 +384,8 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                         "session_id": ended.session_id,
                         "purged_messages": ended.purged_messages,
                         "remaining_messages": ended.remaining_messages,
+                        "ended_by_role": ended.ended_by_role,
+                        "ended_reason": ended.ended_reason,
                         "summary": ended.summary.to_dict() if ended.summary is not None else None,
                     },
                 )

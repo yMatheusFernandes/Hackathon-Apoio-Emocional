@@ -91,7 +91,7 @@ O projeto inclui suporte nativo para deploy serverless na Cloudflare utilizando 
 - [`wrangler.toml`](wrangler.toml) — configuração do Cloudflare Pages (`pages_build_output_dir`) e binding `DB` (D1)
 - [`functions/api/[[path]].js`](functions/api/[[path]].js) — roteador Pages Functions para `/api/*`
 - [`cloudflare/worker.js`](cloudflare/worker.js) — API HTTP compatível com o frontend (`Web Crypto AES-256-GCM`, fila no D1, moderação e gravação do resumo anônimo em `session_summaries` ao encerrar)
-- [`cloudflare/migrations/0001_init.sql`](cloudflare/migrations/0001_init.sql), [`0002_session_topics.sql`](cloudflare/migrations/0002_session_topics.sql) e [`0003_advanced_security.sql`](cloudflare/migrations/0003_advanced_security.sql) — schema e evolução do D1
+- [`cloudflare/migrations/0001_init.sql`](cloudflare/migrations/0001_init.sql), [`0002_session_topics.sql`](cloudflare/migrations/0002_session_topics.sql), [`0003_advanced_security.sql`](cloudflare/migrations/0003_advanced_security.sql) e [`0004_ended_by_role.sql`](cloudflare/migrations/0004_ended_by_role.sql) — schema e evolução do D1
 
 ### Passo a passo do Deploy
 

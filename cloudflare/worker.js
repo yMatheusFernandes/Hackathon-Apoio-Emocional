@@ -502,10 +502,13 @@ async function checkRateLimit(db, actorKey) {
   return true;
 }
 
-async function finalizeSessionEnd(env, session, reason = "normal") {
+async function finalizeSessionEnd(env, session, reason = "normal", actorRole = "sistema") {
   const safeReason = ["normal", "reported", "expired_inactivity"].includes(reason)
     ? reason
     : "normal";
+  const safeActorRole = ["estudante", "ouvinte", "sistema"].includes(actorRole)
+    ? actorRole
+    : "sistema";
   const msgStats = await env.DB.prepare(
     `SELECT COUNT(*) AS msg_count, COALESCE(MAX(risk_alert), 0) AS had_risk
      FROM messages
@@ -542,8 +545,10 @@ async function finalizeSessionEnd(env, session, reason = "normal") {
     env.DB.prepare(`DELETE FROM messages WHERE session_id = ?`).bind(session.session_id),
     env.DB.prepare(`DELETE FROM sessions WHERE session_id = ?`).bind(session.session_id),
     env.DB.prepare(
-      `UPDATE participants SET status = 'ended' WHERE session_id = ?`
-    ).bind(session.session_id),
+      `UPDATE participants
+       SET status = 'ended', ended_by_role = ?, ended_reason = ?
+       WHERE session_id = ?`
+    ).bind(safeActorRole, safeReason, session.session_id),
     env.DB.prepare(
       `INSERT OR REPLACE INTO session_summaries (
          summary_id, started_at, ended_at, duration_seconds,
@@ -599,7 +604,7 @@ async function purgeExpiredSessions(env) {
     .all();
 
   for (const session of expiredRows.results || []) {
-    await finalizeSessionEnd(env, session, "expired_inactivity");
+    await finalizeSessionEnd(env, session, "expired_inactivity", "sistema");
   }
 
   await env.DB.prepare(
@@ -1083,11 +1088,20 @@ async function handleGetMessages(url, env) {
     .first();
 
   if (!session) {
+    const endedRow = await env.DB.prepare(
+      `SELECT ended_by_role, ended_reason
+       FROM participants
+       WHERE user_id = ? AND session_id = ?`
+    )
+      .bind(userId, sessionId)
+      .first();
     return jsonResponse({
       active: false,
       partner_typing: false,
       messages: [],
       risk_alert_message: null,
+      ended_by_role: endedRow?.ended_by_role || null,
+      ended_reason: endedRow?.ended_reason || "normal",
     });
   }
 
@@ -1166,12 +1180,15 @@ async function handleEndOrReportSession(request, env, reason = "normal") {
     );
   }
 
-  const summary = await finalizeSessionEnd(env, session, reason);
+  const actorRole = userId === session.student_id ? "estudante" : "ouvinte";
+  const summary = await finalizeSessionEnd(env, session, reason, actorRole);
   return jsonResponse({
     reported: reason === "reported",
     session_id: sessionId,
     purged_messages: summary.purged_messages,
     remaining_messages: 0,
+    ended_by_role: actorRole,
+    ended_reason: summary.ended_reason,
     summary,
   });
 }

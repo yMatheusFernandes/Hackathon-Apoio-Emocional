@@ -347,9 +347,20 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
             )
             self.assertEqual(ended["purged_messages"], 1)
             self.assertEqual(ended["remaining_messages"], 0)
+            self.assertEqual(ended["ended_by_role"], "estudante")
+            self.assertEqual(ended["ended_reason"], "normal")
             self.assertIsNotNone(ended["summary"])
             self.assertEqual(ended["summary"]["message_count"], 1)
             self.assertEqual(ended["summary"]["topic"], "ansiedade")
+
+            # Verifica que o Ouvinte recebe quem encerrou a sessão ao consultar /api/messages
+            peer_ended = request_json(
+                "GET",
+                f"/api/messages?session_id={session_id}&user_id={listener['user_id']}&after_id=0",
+            )
+            self.assertFalse(peer_ended["active"])
+            self.assertEqual(peer_ended["ended_by_role"], "estudante")
+            self.assertEqual(peer_ended["ended_reason"], "normal")
 
             stats = request_json("GET", "/api/stats")
             self.assertEqual(stats["sessions"]["total_sessions"], 1)
