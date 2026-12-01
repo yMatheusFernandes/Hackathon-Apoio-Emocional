@@ -314,10 +314,10 @@
 
     .msg {
       max-width: 78%;
-      padding: 10px 14px;
+      padding: 8px 12px;
       border-radius: 12px;
-      font-size: 0.94rem;
-      line-height: 1.4;
+      font-size: 0.93rem;
+      line-height: 1.38;
       word-wrap: break-word;
     }
 
@@ -336,17 +336,24 @@
     }
 
     .msg-meta {
-      font-size: 0.74rem;
-      opacity: 0.8;
-      margin-bottom: 4px;
+      font-size: 0.71rem;
+      opacity: 0.78;
+      margin-bottom: 2px;
       font-weight: 600;
     }
 
+    .msg-body::after {
+      content: "";
+      display: table;
+      clear: both;
+    }
+
     .msg-time {
-      font-size: 0.7rem;
-      opacity: 0.78;
-      margin-top: 4px;
-      text-align: right;
+      float: right;
+      font-size: 0.65rem;
+      opacity: 0.68;
+      margin: 5px 0 -2px 10px;
+      line-height: 1;
       font-variant-numeric: tabular-nums;
     }
 
@@ -1713,15 +1720,16 @@
       meta.textContent = isSelf ? `${msg.sender_alias} (Você)` : msg.sender_alias;
 
       const body = document.createElement("div");
-      body.textContent = msg.content;
+      body.className = "msg-body";
 
-      const timeEl = document.createElement("div");
+      const timeEl = document.createElement("span");
       timeEl.className = "msg-time";
       timeEl.textContent = formatMessageTime(msg.created_at);
 
+      body.append(document.createTextNode(msg.content), timeEl);
+
       wrapper.appendChild(meta);
       wrapper.appendChild(body);
-      wrapper.appendChild(timeEl);
       box.appendChild(wrapper);
       box.scrollTop = box.scrollHeight;
     }
