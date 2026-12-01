@@ -342,6 +342,14 @@
       font-weight: 600;
     }
 
+    .msg-time {
+      font-size: 0.7rem;
+      opacity: 0.78;
+      margin-top: 4px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
     .chat-form {
       display: flex;
       align-items: stretch;
@@ -1684,6 +1692,14 @@
       state.pollTimer = setInterval(fetchMessages, 900);
     }
 
+    function formatMessageTime(epochSeconds) {
+      const ms = Number(epochSeconds) ? Number(epochSeconds) * 1000 : Date.now();
+      return new Date(ms).toLocaleTimeString("pt-BR", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    }
+
     function appendMessage(msg) {
       if (msg.id && state.renderedMessageIds.has(msg.id)) return;
       if (msg.id) state.renderedMessageIds.add(msg.id);
@@ -1699,8 +1715,13 @@
       const body = document.createElement("div");
       body.textContent = msg.content;
 
+      const timeEl = document.createElement("div");
+      timeEl.className = "msg-time";
+      timeEl.textContent = formatMessageTime(msg.created_at);
+
       wrapper.appendChild(meta);
       wrapper.appendChild(body);
+      wrapper.appendChild(timeEl);
       box.appendChild(wrapper);
       box.scrollTop = box.scrollHeight;
     }
