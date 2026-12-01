@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .crypto import SessionCipher
-from .identity import AnonymousParticipant, UserRole
+from .identity import AnonymousParticipant, SESSION_TOPICS, UserRole, normalize_topic, topic_label
 
 
 def _iso_utc(timestamp: float) -> str:
@@ -53,6 +53,7 @@ class SessionRecord:
     listener_alias: str
     created_at: float
     cipher_backend: str
+    topic: str = "geral"
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ class SessionSummary:
     purged_messages: int
     risk_alert_triggered: bool
     cipher_backend: str
+    topic: str = "geral"
 
     def to_dict(self) -> dict[str, Any]:
         """Serializa o resumo anônimo para dicionário compatível com JSON."""
@@ -81,6 +83,8 @@ class SessionSummary:
             "purged_messages": self.purged_messages,
             "risk_alert_triggered": self.risk_alert_triggered,
             "cipher_backend": self.cipher_backend,
+            "topic": self.topic,
+            "topic_label": topic_label(self.topic),
         }
 
 
@@ -125,7 +129,8 @@ class EphemeralStorage:
                     listener_id TEXT NOT NULL,
                     listener_alias TEXT NOT NULL,
                     created_at REAL NOT NULL,
-                    cipher_backend TEXT NOT NULL
+                    cipher_backend TEXT NOT NULL,
+                    topic TEXT NOT NULL DEFAULT 'geral'
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -140,6 +145,7 @@ class EphemeralStorage:
                 );
                 """
             )
+            self._ensure_column(self._conn, "sessions", "topic", "TEXT NOT NULL DEFAULT 'geral'")
             self._conn.commit()
 
             self._archive_conn.executescript(
@@ -153,7 +159,8 @@ class EphemeralStorage:
                     message_count INTEGER NOT NULL,
                     purged_messages INTEGER NOT NULL,
                     risk_alert_triggered INTEGER NOT NULL DEFAULT 0,
-                    cipher_backend TEXT NOT NULL
+                    cipher_backend TEXT NOT NULL,
+                    topic TEXT NOT NULL DEFAULT 'geral'
                 );
 
                 CREATE TABLE IF NOT EXISTS anonymous_feedback (
@@ -163,16 +170,35 @@ class EphemeralStorage:
                 );
                 """
             )
+            self._ensure_column(
+                self._archive_conn,
+                "session_summaries",
+                "topic",
+                "TEXT NOT NULL DEFAULT 'geral'",
+            )
             self._archive_conn.commit()
+
+    @staticmethod
+    def _ensure_column(
+        conn: sqlite3.Connection,
+        table: str,
+        column: str,
+        definition: str,
+    ) -> None:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def create_session(
         self,
         session_id: str,
         student: AnonymousParticipant,
         listener: AnonymousParticipant,
+        topic: str = "geral",
     ) -> SessionRecord:
         """Cria uma sessão ativa e gera sua chave criptográfica efêmera."""
         created_at = time.time()
+        safe_topic = normalize_topic(topic)
         cipher = SessionCipher()
         with self._lock:
             self._ciphers[session_id] = cipher
@@ -180,8 +206,8 @@ class EphemeralStorage:
                 """
                 INSERT INTO sessions (
                     session_id, student_id, student_alias,
-                    listener_id, listener_alias, created_at, cipher_backend
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    listener_id, listener_alias, created_at, cipher_backend, topic
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -191,6 +217,7 @@ class EphemeralStorage:
                     listener.alias,
                     created_at,
                     cipher.backend_name,
+                    safe_topic,
                 ),
             )
             self._conn.commit()
@@ -202,6 +229,7 @@ class EphemeralStorage:
             listener_alias=listener.alias,
             created_at=created_at,
             cipher_backend=cipher.backend_name,
+            topic=safe_topic,
         )
 
     def get_session(self, session_id: str) -> SessionRecord | None:
@@ -221,6 +249,7 @@ class EphemeralStorage:
                 listener_alias=row["listener_alias"],
                 created_at=row["created_at"],
                 cipher_backend=row["cipher_backend"],
+                topic=normalize_topic(row["topic"]) if "topic" in row.keys() else "geral",
             )
 
     def save_message(
@@ -324,7 +353,7 @@ class EphemeralStorage:
         """Apaga o histórico da conversa, destrói a chave e grava resumo anônimo."""
         with self._lock:
             session_row = self._conn.execute(
-                "SELECT created_at, cipher_backend FROM sessions WHERE session_id = ?",
+                "SELECT created_at, cipher_backend, topic FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             stats_row = self._conn.execute(
@@ -359,6 +388,11 @@ class EphemeralStorage:
                 started_at = float(session_row["created_at"])
                 msg_count = int(stats_row["msg_count"]) if stats_row is not None else purged_count
                 had_risk = bool(stats_row["had_risk"]) if stats_row is not None else False
+                session_topic = (
+                    normalize_topic(session_row["topic"])
+                    if "topic" in session_row.keys()
+                    else "geral"
+                )
                 summary = SessionSummary(
                     summary_id=self._summary_id_for_session(session_id),
                     started_at=started_at,
@@ -368,13 +402,14 @@ class EphemeralStorage:
                     purged_messages=purged_count,
                     risk_alert_triggered=had_risk,
                     cipher_backend=str(session_row["cipher_backend"]),
+                    topic=session_topic,
                 )
                 self._archive_conn.execute(
                     """
                     INSERT OR REPLACE INTO session_summaries (
                         summary_id, started_at, ended_at, duration_seconds,
-                        message_count, purged_messages, risk_alert_triggered, cipher_backend
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        message_count, purged_messages, risk_alert_triggered, cipher_backend, topic
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.summary_id,
@@ -385,6 +420,7 @@ class EphemeralStorage:
                         summary.purged_messages,
                         1 if summary.risk_alert_triggered else 0,
                         summary.cipher_backend,
+                        summary.topic,
                     ),
                 )
                 self._archive_conn.commit()
@@ -416,6 +452,7 @@ class EphemeralStorage:
             purged_messages=int(row["purged_messages"]),
             risk_alert_triggered=bool(row["risk_alert_triggered"]),
             cipher_backend=str(row["cipher_backend"]),
+            topic=normalize_topic(row["topic"]) if "topic" in row.keys() else "geral",
         )
 
     def get_session_summaries(self, limit: int = 100) -> list[SessionSummary]:
@@ -446,6 +483,18 @@ class EphemeralStorage:
                 FROM session_summaries
                 """
             ).fetchone()
+            topic_rows = self._archive_conn.execute(
+                """
+                SELECT topic, COUNT(*) AS total
+                FROM session_summaries
+                GROUP BY topic
+                """
+            ).fetchall()
+            topic_counts = {key: 0 for key in SESSION_TOPICS}
+            for t_row in topic_rows:
+                t_key = normalize_topic(t_row["topic"])
+                topic_counts[t_key] = topic_counts.get(t_key, 0) + int(t_row["total"])
+
             total_sessions = int(row["total_sessions"]) if row else 0
             return {
                 "total_sessions": total_sessions,
@@ -453,6 +502,10 @@ class EphemeralStorage:
                 "total_messages_purged": int(row["total_messages_purged"]) if row else 0,
                 "total_risk_alerts": int(row["total_risk_alerts"]) if row else 0,
                 "avg_duration_seconds": round(float(row["avg_duration_seconds"]), 2) if row else 0.0,
+                "topics_breakdown": [
+                    {"topic": key, "label": topic_label(key), "count": topic_counts.get(key, 0)}
+                    for key in SESSION_TOPICS
+                ],
             }
 
     def export_archive_payload(self, limit: int = 200) -> dict[str, Any]:

@@ -22,9 +22,10 @@ Projeto desenvolvido em **Python** atendendo integralmente aos requisitos obriga
    - Ao encerrar cada sessão, grava apenas um **resumo anônimo leve** (ID hash, início/fim, duração, contagem de mensagens, se houve alerta CVV e avaliação anônima — **sem PII nem texto de mensagens**) no banco **SQLite** (`data/apoio_emocional.db` localmente / **Cloudflare D1** em produção) e gera um snapshot **JSON** (`data/sessions/*.json` localmente e via `GET /api/sessions/export` ou bucket R2 opcional na Cloudflare).
 
 ### Diferenciais Implementados
-- **Sistema de Filas e Pareamento Automático** ([`apoio_emocional/queue_manager.py`](apoio_emocional/queue_manager.py)): filas FIFO separadas para Estudantes e Ouvintes com pareamento automático assim que ambos os papéis estão disponíveis.
-- **Criptografia em Repouso por Sessão** ([`apoio_emocional/crypto.py`](apoio_emocional/crypto.py)): usa `cryptography.fernet.Fernet` quando instalada ou *fallback* autenticado nativo (`HMAC-SHA256` + fluxo derivado de `SHA-256`), com chave efêmera destruída no encerramento.
-- **Avaliação Anônima Pós-Atendimento**: pergunta *"Esta conversa ajudou?"* sem qualquer vínculo com usuário, sessão ou mensagens.
+- **Sistema de Filas e Pareamento Automático** ([`apoio_emocional/queue_manager.py`](apoio_emocional/queue_manager.py)): filas FIFO separadas para Estudantes e Ouvintes com pareamento automático assim que ambos os papéis estão disponíveis, com tag de tema fixa opcional (`geral`, `estudos`, `ansiedade`, `familia`, `solidao`) sem texto livre.
+- **Criptografia em Repouso por Sessão** ([`apoio_emocional/crypto.py`](apoio_emocional/crypto.py)): usa `cryptography.fernet.Fernet` quando instalada ou *fallback* autenticado nativo (`HMAC-SHA256` + fluxo derivado de `SHA-256`) localmente e `Web Crypto AES-256-GCM` na Cloudflare, com chave efêmera destruída no encerramento.
+- **Acolhimento Imediato e Apoio ao Ouvinte** ([`apoio_emocional/static/index.html`](apoio_emocional/static/index.html)): exercício de respiração guiada (4-4-6) na tela de espera, guia rápido de escuta empática para o ouvinte e botão **Ajuda Imediata (188)** com contatos do CVV, SAMU, CAPS e assistência estudantil do IFPI.
+- **Painel Visual de Métricas Anônimas & Avaliação Pós-Atendimento**: pergunta *"Esta conversa ajudou?"* sem vínculo com usuário, sessão ou mensagens, além de painel agregado por tema, duração média e alertas acionados.
 
 ---
 
@@ -79,33 +80,38 @@ python -m unittest discover -s tests -v
 
 ---
 
-## Deploy na Cloudflare (Workers + D1 SQLite)
+## Deploy na Cloudflare (Pages + D1 SQLite)
 
-O projeto inclui suporte nativo para deploy serverless na Cloudflare utilizando **Cloudflare Workers**, **Static Assets** (servindo `apoio_emocional/static/index.html`) e **Cloudflare D1** (banco SQLite leve na borda):
+O projeto inclui suporte nativo para deploy serverless na Cloudflare utilizando **Cloudflare Pages** (URL limpa `https://<projeto>.pages.dev`), **Pages Functions** (`functions/api/[[path]].js`) e **Cloudflare D1** (banco SQLite leve na borda):
 
-- [`wrangler.toml`](wrangler.toml) — configuração do Worker, Assets e binding `DB` (D1)
+- [`wrangler.toml`](wrangler.toml) — configuração do Cloudflare Pages (`pages_build_output_dir`) e binding `DB` (D1)
+- [`functions/api/[[path]].js`](functions/api/[[path]].js) — roteador Pages Functions para `/api/*`
 - [`cloudflare/worker.js`](cloudflare/worker.js) — API HTTP compatível com o frontend (`Web Crypto AES-256-GCM`, fila no D1, moderação e gravação do resumo anônimo em `session_summaries` ao encerrar)
-- [`cloudflare/migrations/0001_init.sql`](cloudflare/migrations/0001_init.sql) — schema inicial do D1
+- [`cloudflare/migrations/0001_init.sql`](cloudflare/migrations/0001_init.sql) e [`0002_session_topics.sql`](cloudflare/migrations/0002_session_topics.sql) — schema e evolução do D1
 
 ### Passo a passo do Deploy
 
-1. Instale as dependências do Wrangler (Node.js 18+):
+1. Autentique o Wrangler (Node.js 18+):
    ```bash
-   npm install -g wrangler
-   wrangler login
+   npx wrangler login
    ```
-2. Crie o banco D1 na Cloudflare e copie o `database_id` retornado para o arquivo `wrangler.toml`:
+2. Crie o banco D1 na Cloudflare (se ainda não criou) e confirme o `database_id` em `wrangler.toml`:
    ```bash
    npx wrangler d1 create apoio-emocional-db
    ```
-3. Aplique a migração do banco SQLite no D1 (local e remoto):
+3. Aplique as migrações do banco SQLite no D1 (local e remoto):
    ```bash
    npx wrangler d1 migrations apply apoio-emocional-db --local
    npx wrangler d1 migrations apply apoio-emocional-db --remote
    ```
-4. Teste localmente com o emulador do Workers + D1 ou faça o deploy direto:
+4. Crie o projeto no Cloudflare Pages (na primeira vez):
    ```bash
-   npx wrangler dev
-   npx wrangler deploy
+   npx wrangler pages project create apoio-emocional --production-branch main
    ```
-5. (Opcional) Para salvar um arquivo `.json` individual por sessão encerrada também na nuvem, crie um bucket R2 (`npx wrangler r2 bucket create apoio-emocional-sessions`) e descomente o bloco `[[r2_buckets]]` no `wrangler.toml`. Sem R2, todos os resumos continuam disponíveis em JSON pelo endpoint `GET /api/sessions/export`.
+   *(Se o nome `apoio-emocional` já estiver em uso globalmente no `.pages.dev`, escolha outro como `apoio-emocional-ifpi` e atualize `name` no `wrangler.toml`.)*
+5. Teste localmente com o emulador do Pages + D1 ou faça o deploy direto:
+   ```bash
+   npx wrangler pages dev
+   npx wrangler pages deploy
+   ```
+6. (Opcional) Para salvar um arquivo `.json` individual por sessão encerrada também na nuvem, crie um bucket R2 (`npx wrangler r2 bucket create apoio-emocional-sessions`) e descomente o bloco `[[r2_buckets]]` no `wrangler.toml`. Sem R2, todos os resumos continuam disponíveis em JSON pelo endpoint `GET /api/sessions/export`.

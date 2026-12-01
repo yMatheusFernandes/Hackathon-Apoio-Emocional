@@ -341,6 +341,250 @@
         width: 100%;
       }
     }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .btn-help {
+      background: #ffffff;
+      color: var(--danger-text);
+      border: 1px solid rgba(255, 255, 255, 0.7);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 700;
+      cursor: pointer;
+      min-height: 36px;
+      touch-action: manipulation;
+    }
+
+    .btn-help:hover {
+      background: var(--danger-bg);
+    }
+
+    .topic-picker {
+      margin: 14px 0 18px;
+    }
+
+    .topic-picker label {
+      display: block;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 8px;
+    }
+
+    .topic-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .topic-chip {
+      border: 1px solid var(--border);
+      background: #f7faf8;
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+
+    .topic-chip[aria-pressed="true"] {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    .stats-toolbar {
+      margin-top: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .stats-panel {
+      margin-top: 14px;
+      padding: 16px;
+      border-radius: 12px;
+      background: #f7faf8;
+      border: 1px solid var(--border);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .kpi-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+
+    .kpi-value {
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: var(--primary-dark);
+    }
+
+    .kpi-label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .topic-bar-row {
+      display: grid;
+      grid-template-columns: minmax(120px, 180px) 1fr auto;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.82rem;
+      margin-bottom: 6px;
+    }
+
+    .topic-bar-track {
+      height: 10px;
+      background: #e1ece5;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .topic-bar-fill {
+      height: 100%;
+      background: var(--primary);
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+
+    .breathing-card {
+      margin: 18px 0;
+      padding: 18px;
+      border-radius: 12px;
+      background: #f3faf6;
+      border: 1px solid var(--border);
+      text-align: center;
+    }
+
+    .breathing-circle-wrap {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 128px;
+      margin: 8px 0;
+    }
+
+    .breathing-circle {
+      width: 72px;
+      height: 72px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #2a8c5e 0%, #1f6f4a 100%);
+      box-shadow: 0 0 0 10px rgba(31, 111, 74, 0.14);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.82rem;
+      transition: transform 3.8s ease-in-out, box-shadow 3.8s ease-in-out;
+    }
+
+    .breathing-circle.inhale {
+      transform: scale(1.45);
+      box-shadow: 0 0 0 18px rgba(31, 111, 74, 0.18);
+    }
+
+    .breathing-circle.hold {
+      transform: scale(1.45);
+      transition-duration: 0.4s;
+    }
+
+    .breathing-circle.exhale {
+      transform: scale(1);
+      transition-duration: 5.8s;
+      box-shadow: 0 0 0 8px rgba(31, 111, 74, 0.1);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .breathing-circle {
+        transition: none;
+        transform: none !important;
+      }
+    }
+
+    .listener-guide {
+      background: #eef6fb;
+      border: 1px solid #c3dced;
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      font-size: 0.88rem;
+      line-height: 1.45;
+    }
+
+    .listener-guide-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .listener-guide ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(16, 28, 21, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 1000;
+    }
+
+    .modal-card {
+      background: #fff;
+      border-radius: 14px;
+      max-width: 500px;
+      width: 100%;
+      padding: 22px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+      border: 1px solid var(--border);
+    }
+
+    .help-item {
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 10px;
+      background: #fafcfb;
+      font-size: 0.9rem;
+    }
+
+    .help-item strong {
+      display: block;
+      color: var(--primary-dark);
+      margin-bottom: 3px;
+    }
   </style>
 </head>
 <body>
@@ -349,7 +593,10 @@
       <h1>Rede Anônima de Apoio Emocional</h1>
       <div class="subtitle">Acolhimento seguro entre pares estudantis</div>
     </div>
-    <div class="privacy-pill">100% Anônimo • Histórico Apagado ao Encerrar</div>
+    <div class="header-actions">
+      <div class="privacy-pill">100% Anônimo • Histórico Apagado ao Encerrar</div>
+      <button type="button" class="btn-help" onclick="openHelpModal()">Ajuda Imediata (188)</button>
+    </div>
   </header>
 
   <main>
@@ -361,6 +608,18 @@
         e-mail, matrícula ou qualquer dado pessoal. Você receberá um identificador temporário
         exclusivo para esta conversa, e todo o histórico será apagado ao encerrar.
       </div>
+
+      <div class="topic-picker">
+        <label>Tema da conversa (opcional e 100% anônimo):</label>
+        <div class="topic-chips" id="topic-chips" role="group" aria-label="Tema da conversa">
+          <button type="button" class="topic-chip" data-topic="geral" aria-pressed="true" onclick="selectTopic('geral')">Desabafo Geral</button>
+          <button type="button" class="topic-chip" data-topic="estudos" aria-pressed="false" onclick="selectTopic('estudos')">Provas e Estudos</button>
+          <button type="button" class="topic-chip" data-topic="ansiedade" aria-pressed="false" onclick="selectTopic('ansiedade')">Ansiedade e Estresse</button>
+          <button type="button" class="topic-chip" data-topic="familia" aria-pressed="false" onclick="selectTopic('familia')">Pressão Familiar / Pessoal</button>
+          <button type="button" class="topic-chip" data-topic="solidao" aria-pressed="false" onclick="selectTopic('solidao')">Solidão e Convivência</button>
+        </div>
+      </div>
+
       <p>Como você deseja participar neste momento?</p>
       <div class="role-grid">
         <button class="role-btn" onclick="joinNetwork('estudante')">
@@ -372,11 +631,41 @@
           <span>Estou disponível para escutar com empatia, respeito e sem julgamentos um colega que precisa conversar.</span>
         </button>
       </div>
-      <p id="home-stats" style="margin-top: 18px; font-size: 0.86rem; color: var(--muted);"></p>
-      <p style="margin-top: 6px; font-size: 0.82rem; color: var(--muted);">
-        <a href="/api/sessions/export" style="color: var(--primary); font-weight: 600;">Baixar resumo anônimo em JSON</a>
-        (apenas métricas sem mensagens ou dados pessoais)
-      </p>
+
+      <div class="stats-toolbar">
+        <span id="home-stats" style="font-size: 0.85rem; color: var(--muted);"></span>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+          <button type="button" class="btn btn-secondary" style="padding: 6px 12px; min-height: 36px; font-size: 0.82rem;" onclick="toggleStatsPanel()">
+            Painel de Métricas Anônimas
+          </button>
+          <a href="/api/sessions/export" style="color: var(--primary); font-weight: 600; font-size: 0.82rem;">Baixar JSON anônimo</a>
+        </div>
+      </div>
+
+      <div id="stats-panel" class="stats-panel hidden" aria-live="polite">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-value" id="kpi-sessions">0</div>
+            <div class="kpi-label">Sessões encerradas</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value" id="kpi-helped">—</div>
+            <div class="kpi-label">Avaliaram positivamente</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value" id="kpi-duration">0s</div>
+            <div class="kpi-label">Duração média</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value" id="kpi-risk">0</div>
+            <div class="kpi-label">Alertas CVV acionados</div>
+          </div>
+        </div>
+        <div style="font-size: 0.84rem; font-weight: 600; color: var(--primary-dark); margin-bottom: 8px;">
+          Demandas por tema (estatística agregada sem vínculo pessoal)
+        </div>
+        <div id="stats-topics"></div>
+      </div>
     </section>
 
     <!-- TELA 2: FILA DE PAREAMENTO -->
@@ -387,9 +676,28 @@
         <strong id="queue-alias"></strong>
       </p>
       <p id="queue-info" style="color: var(--muted);"></p>
+
+      <div class="breathing-card" aria-live="polite">
+        <div style="font-weight: 700; color: var(--primary-dark); font-size: 0.96rem;">
+          Respiração Guiada enquanto aguarda (4-4-6)
+        </div>
+        <p style="margin: 4px 0 8px; font-size: 0.84rem; color: var(--muted);">
+          Acompanhe o círculo no seu ritmo para desacelerar os batimentos.
+        </p>
+        <div class="breathing-circle-wrap">
+          <div id="breathing-circle" class="breathing-circle">Inspire</div>
+        </div>
+        <div id="breathing-step-text" style="font-weight: 600; color: var(--primary-dark); margin-bottom: 8px;">
+          Inspire devagar por 4 segundos
+        </div>
+        <button type="button" id="breathing-toggle" class="btn btn-secondary" style="min-height: 36px; padding: 6px 12px; font-size: 0.82rem;" onclick="toggleBreathing()">
+          Pausar exercício
+        </button>
+      </div>
+
       <div class="notice-box">
         Assim que um par compatível entrar na fila, a conversa será iniciada automaticamente com
-        criptografia em memória.
+        criptografia temporária.
       </div>
       <button class="btn btn-secondary" onclick="leaveQueue()">Cancelar e Voltar</button>
     </section>
@@ -400,9 +708,24 @@
         <div class="badges">
           <span class="badge" id="chat-self-badge"></span>
           <span class="badge badge-partner" id="chat-partner-badge"></span>
+          <span class="badge" id="chat-topic-badge"></span>
           <span class="badge" id="chat-crypto-badge" title="Criptografia temporária em repouso"></span>
         </div>
         <button class="btn btn-danger" onclick="endSession()">Encerrar Sessão</button>
+      </div>
+
+      <div id="listener-guide" class="listener-guide hidden">
+        <div class="listener-guide-header">
+          <strong style="color: var(--accent);">Guia Rápido de Escuta Empática (Ouvinte)</strong>
+          <button type="button" id="listener-guide-toggle" class="btn btn-secondary" aria-expanded="true" aria-controls="listener-guide-list" style="min-height: 30px; padding: 4px 10px; font-size: 0.76rem;" onclick="toggleListenerGuide()">
+            Ocultar
+          </button>
+        </div>
+        <ul id="listener-guide-list">
+          <li><strong>Escute sem julgar:</strong> valide os sentimentos do colega com acolhimento e respeito.</li>
+          <li><strong>Sem diagnósticos:</strong> você oferece apoio entre pares, não atendimento clínico ou prescrições.</li>
+          <li><strong>Sinal de risco grave:</strong> mantenha a calma e incentive contato imediato com o <strong>CVV (188)</strong>.</li>
+        </ul>
       </div>
 
       <div id="risk-banner" class="alert-banner alert-risk hidden" role="alert"></div>
@@ -441,20 +764,185 @@
     Em caso de crise grave ou risco à vida, ligue gratuitamente para o <strong>CVV — 188</strong> (24h) ou acesse <strong>cvv.org.br</strong>.
   </footer>
 
+  <!-- MODAL: AJUDA IMEDIATA -->
+  <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title" onclick="if (event.target === this) closeHelpModal()">
+    <div class="modal-card">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px;">
+        <h2 id="help-modal-title" style="margin: 0; font-size: 1.15rem;">Canais de Ajuda Imediata</h2>
+        <button type="button" class="btn btn-secondary" style="min-height: 36px; padding: 6px 12px;" onclick="closeHelpModal()">Fechar</button>
+      </div>
+      <p style="font-size: 0.9rem; color: var(--muted); margin-top: 0;">
+        Se você estiver em crise intensa ou precisando de atendimento profissional agora, procure um dos canais gratuitos abaixo:
+      </p>
+      <div class="help-item">
+        <strong>CVV — Centro de Valorização da Vida (24h, gratuito e sigiloso)</strong>
+        Ligue <a href="tel:188" style="color: var(--danger-text); font-weight: 700;">188</a> ou acesse o chat em
+        <a href="https://www.cvv.org.br" target="_blank" rel="noopener noreferrer" style="color: var(--primary-dark); font-weight: 700;">cvv.org.br</a>.
+      </div>
+      <div class="help-item">
+        <strong>SAMU — Emergência Médica (24h)</strong>
+        Em risco físico imediato, ligue <a href="tel:192" style="color: var(--danger-text); font-weight: 700;">192</a>.
+      </div>
+      <div class="help-item">
+        <strong>CAPS — Centro de Atenção Psicossocial (SUS)</strong>
+        Atendimento gratuito em saúde mental na rede pública do seu município sem necessidade de encaminhamento prévio.
+      </div>
+      <div class="help-item" style="margin-bottom: 0;">
+        <strong>IFPI Campus Piripiri — Assistência Estudantil / Psicologia</strong>
+        Procure a Coordenação de Assistência Estudantil, NAPNE ou o Serviço de Psicologia do campus para acompanhamento institucional presencial.
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
       userId: null,
       alias: null,
       role: null,
+      topic: "geral",
       sessionId: null,
       partnerAlias: null,
       lastMessageId: 0,
       pollTimer: null,
+      breathingTimer: null,
+      breathingPaused: false,
     };
+
+    function selectTopic(topic) {
+      state.topic = topic;
+      for (const chip of document.querySelectorAll("#topic-chips .topic-chip")) {
+        chip.setAttribute("aria-pressed", chip.dataset.topic === topic ? "true" : "false");
+      }
+    }
+
+    function openHelpModal() {
+      document.getElementById("help-modal").classList.remove("hidden");
+    }
+
+    function closeHelpModal() {
+      document.getElementById("help-modal").classList.add("hidden");
+    }
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeHelpModal();
+    });
+
+    function toggleListenerGuide(forceExpanded) {
+      const list = document.getElementById("listener-guide-list");
+      const header = document.querySelector("#listener-guide .listener-guide-header");
+      const btn = document.getElementById("listener-guide-toggle");
+      const shouldHide = typeof forceExpanded === "boolean"
+        ? !forceExpanded
+        : !list.classList.contains("hidden");
+      list.classList.toggle("hidden", shouldHide);
+      header.style.marginBottom = shouldHide ? "0" : "6px";
+      btn.textContent = shouldHide ? "Mostrar" : "Ocultar";
+      btn.setAttribute("aria-expanded", shouldHide ? "false" : "true");
+    }
+
+    async function toggleStatsPanel() {
+      const panel = document.getElementById("stats-panel");
+      panel.classList.toggle("hidden");
+      if (!panel.classList.contains("hidden")) {
+        await loadStatsPanel();
+      }
+    }
+
+    async function loadStatsPanel() {
+      try {
+        const res = await fetch("/api/stats");
+        const data = await res.json();
+        const sessions = data.sessions || {};
+        const feedback = data.feedback || {};
+
+        document.getElementById("kpi-sessions").textContent = sessions.total_sessions || 0;
+        const pct = feedback.total > 0
+          ? `${Math.round((feedback.helped_yes / feedback.total) * 100)}% (${feedback.helped_yes}/${feedback.total})`
+          : "—";
+        document.getElementById("kpi-helped").textContent = pct;
+        document.getElementById("kpi-duration").textContent = `${Number(sessions.avg_duration_seconds || 0).toFixed(1)}s`;
+        document.getElementById("kpi-risk").textContent = sessions.total_risk_alerts || 0;
+
+        const container = document.getElementById("stats-topics");
+        container.textContent = "";
+        const breakdown = sessions.topics_breakdown || [];
+        const maxCount = Math.max(1, ...breakdown.map((item) => item.count || 0));
+
+        for (const item of breakdown) {
+          const row = document.createElement("div");
+          row.className = "topic-bar-row";
+
+          const label = document.createElement("span");
+          label.textContent = item.label;
+
+          const track = document.createElement("div");
+          track.className = "topic-bar-track";
+          const fill = document.createElement("div");
+          fill.className = "topic-bar-fill";
+          fill.style.width = `${Math.round(((item.count || 0) / maxCount) * 100)}%`;
+          track.appendChild(fill);
+
+          const count = document.createElement("strong");
+          count.textContent = String(item.count || 0);
+
+          row.append(label, track, count);
+          container.appendChild(row);
+        }
+      } catch (_) {}
+    }
+
+    const BREATHING_PHASES = [
+      { cls: "inhale", circle: "Inspire", text: "Inspire devagar por 4 segundos", ms: 4000 },
+      { cls: "hold", circle: "Segure", text: "Segure o ar por 4 segundos", ms: 4000 },
+      { cls: "exhale", circle: "Expire", text: "Solte o ar devagar por 6 segundos", ms: 6000 },
+    ];
+
+    function startBreathing() {
+      stopBreathing();
+      state.breathingPaused = false;
+      document.getElementById("breathing-toggle").textContent = "Pausar exercício";
+      let idx = 0;
+
+      const runPhase = () => {
+        if (state.breathingPaused) return;
+        const phase = BREATHING_PHASES[idx];
+        const circle = document.getElementById("breathing-circle");
+        circle.className = `breathing-circle ${phase.cls}`;
+        circle.textContent = phase.circle;
+        document.getElementById("breathing-step-text").textContent = phase.text;
+        idx = (idx + 1) % BREATHING_PHASES.length;
+        state.breathingTimer = setTimeout(runPhase, phase.ms);
+      };
+
+      requestAnimationFrame(runPhase);
+    }
+
+    function stopBreathing() {
+      if (state.breathingTimer !== null) {
+        clearTimeout(state.breathingTimer);
+        state.breathingTimer = null;
+      }
+    }
+
+    function toggleBreathing() {
+      state.breathingPaused = !state.breathingPaused;
+      const btn = document.getElementById("breathing-toggle");
+      if (state.breathingPaused) {
+        stopBreathing();
+        btn.textContent = "Retomar exercício";
+      } else {
+        startBreathing();
+      }
+    }
 
     function showScreen(screenId) {
       for (const id of ["screen-home", "screen-queue", "screen-chat", "screen-ended"]) {
         document.getElementById(id).classList.toggle("hidden", id !== screenId);
+      }
+      if (screenId === "screen-queue") {
+        startBreathing();
+      } else {
+        stopBreathing();
       }
     }
 
@@ -465,6 +953,9 @@
         const totalSessions = data.stats ? data.stats.total_sessions : 0;
         document.getElementById("home-stats").textContent =
           `Na fila agora — Estudantes: ${data.queue.waiting_students} | Ouvintes: ${data.queue.waiting_listeners} • Sessões encerradas registradas: ${totalSessions}`;
+        if (!document.getElementById("stats-panel").classList.contains("hidden")) {
+          loadStatsPanel();
+        }
       } catch (_) {}
     }
 
@@ -472,7 +963,7 @@
       const res = await fetch("/api/join", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role }),
+        body: JSON.stringify({ role, topic: state.topic }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -485,11 +976,11 @@
       state.lastMessageId = 0;
 
       if (data.status === "paired") {
-        enterChat(data.session_id, data.partner_alias, data.cipher_backend);
+        enterChat(data.session_id, data.partner_alias, data.cipher_backend, data.topic_label);
       } else {
         document.getElementById("queue-alias").textContent = state.alias;
         document.getElementById("queue-info").textContent =
-          `Posição na fila: ${data.queue_position}. Aguardando participante compatível...`;
+          `Posição na fila: ${data.queue_position}. Tema: ${data.topic_label || "Desabafo Geral"}. Aguardando participante compatível...`;
         showScreen("screen-queue");
         startPollingQueue();
       }
@@ -502,10 +993,10 @@
         const res = await fetch(`/api/status?user_id=${encodeURIComponent(state.userId)}`);
         const data = await res.json();
         if (data.status === "paired") {
-          enterChat(data.session_id, data.partner_alias, data.cipher_backend);
+          enterChat(data.session_id, data.partner_alias, data.cipher_backend, data.topic_label);
         } else if (data.status === "waiting") {
           document.getElementById("queue-info").textContent =
-            `Posição na fila: ${data.queue_position} (Estudantes esperando: ${data.waiting_students} | Ouvintes esperando: ${data.waiting_listeners})`;
+            `Posição na fila: ${data.queue_position} • Tema: ${data.topic_label || "Desabafo Geral"} (Estudantes: ${data.waiting_students} | Ouvintes: ${data.waiting_listeners})`;
         }
       }, 1200);
     }
@@ -522,7 +1013,7 @@
       resetToHome();
     }
 
-    function enterChat(sessionId, partnerAlias, cipherBackend) {
+    function enterChat(sessionId, partnerAlias, cipherBackend, topicLabelText) {
       stopPolling();
       state.sessionId = sessionId;
       state.partnerAlias = partnerAlias;
@@ -530,10 +1021,15 @@
 
       document.getElementById("chat-self-badge").textContent = `Você: ${state.alias}`;
       document.getElementById("chat-partner-badge").textContent = `Par: ${partnerAlias}`;
+      document.getElementById("chat-topic-badge").textContent = `Tema: ${topicLabelText || "Desabafo Geral"}`;
       document.getElementById("chat-crypto-badge").textContent = `Cifra: ${cipherBackend || "ativa"}`;
       document.getElementById("chat-box").innerHTML = "";
       document.getElementById("risk-banner").classList.add("hidden");
       document.getElementById("abuse-banner").classList.add("hidden");
+      document.getElementById("listener-guide").classList.toggle("hidden", state.role !== "ouvinte");
+      if (state.role === "ouvinte") {
+        toggleListenerGuide(true);
+      }
 
       showScreen("screen-chat");
       document.getElementById("msg-input").focus();

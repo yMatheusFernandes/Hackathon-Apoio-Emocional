@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from .identity import SESSION_TOPICS, topic_label
 from .moderation import CVV_ALERT_MESSAGE
 from .queue_manager import SupportNetworkManager
 from .storage import EphemeralStorage
@@ -201,8 +202,10 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
 
             if path == "/api/join":
                 role = str(data.get("role", "")).strip().lower()
+                raw_topic = data.get("topic")
+                topic = str(raw_topic) if raw_topic is not None else None
                 try:
-                    result = manager.join(role)
+                    result = manager.join(role, topic=topic)
                 except ValueError:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
@@ -228,6 +231,8 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                             "session_id": result.session.session_id,
                             "partner_alias": partner_alias,
                             "cipher_backend": result.session.cipher_backend,
+                            "topic": result.session.topic,
+                            "topic_label": topic_label(result.session.topic),
                         }
                     )
                 self._send_json(HTTPStatus.OK, payload)

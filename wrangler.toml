@@ -1,16 +1,10 @@
 name = "apoio-emocional"
-main = "cloudflare/worker.js"
 compatibility_date = "2025-05-01"
-
-[assets]
-directory = "./apoio_emocional/static"
-binding = "ASSETS"
-run_worker_first = ["/api/*"]
+pages_build_output_dir = "./apoio_emocional/static"
 
 # Banco SQLite serverless na borda (Cloudflare D1)
-# Crie o banco com: npx wrangler d1 create apoio-emocional-db
-# Depois substitua o database_id abaixo pelo ID retornado pelo Wrangler e rode:
-# npx wrangler d1 migrations apply apoio-emocional-db --remote
+# Migrações: npx wrangler d1 migrations apply apoio-emocional-db --remote
+# Deploy Pages: npx wrangler pages deploy
 [[d1_databases]]
 binding = "DB"
 database_name = "apoio-emocional-db"

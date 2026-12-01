@@ -151,6 +151,24 @@ const ABUSE_PATTERNS = [
 const CIPHER_BACKEND = "webcrypto-aes-256-gcm";
 const STALE_WAITING_SECONDS = 2 * 60 * 60;
 
+const SESSION_TOPICS = {
+  geral: "Desabafo Geral",
+  estudos: "Provas e Estudos",
+  ansiedade: "Ansiedade e Estresse",
+  familia: "Pressão Familiar / Pessoal",
+  solidao: "Solidão e Convivência",
+};
+
+function normalizeTopic(rawTopic) {
+  if (!rawTopic) return "geral";
+  const key = String(rawTopic).trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(SESSION_TOPICS, key) ? key : "geral";
+}
+
+function topicLabel(topic) {
+  return SESSION_TOPICS[topic] || SESSION_TOPICS.geral;
+}
+
 function jsonResponse(payload, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -374,27 +392,52 @@ async function getFeedbackSummary(db) {
 }
 
 async function getArchiveStats(db) {
-  const row = await db
-    .prepare(
-      `SELECT
-         COUNT(*) AS total_sessions,
-         COALESCE(SUM(message_count), 0) AS total_messages_exchanged,
-         COALESCE(SUM(purged_messages), 0) AS total_messages_purged,
-         COALESCE(SUM(risk_alert_triggered), 0) AS total_risk_alerts,
-         COALESCE(AVG(duration_seconds), 0.0) AS avg_duration_seconds
-       FROM session_summaries`
-    )
-    .first();
+  const [row, topicRows] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_sessions,
+           COALESCE(SUM(message_count), 0) AS total_messages_exchanged,
+           COALESCE(SUM(purged_messages), 0) AS total_messages_purged,
+           COALESCE(SUM(risk_alert_triggered), 0) AS total_risk_alerts,
+           COALESCE(AVG(duration_seconds), 0.0) AS avg_duration_seconds
+         FROM session_summaries`
+      )
+      .first(),
+    db
+      .prepare(
+        `SELECT topic, COUNT(*) AS total
+         FROM session_summaries
+         GROUP BY topic`
+      )
+      .all(),
+  ]);
+
+  const counts = {};
+  for (const key of Object.keys(SESSION_TOPICS)) {
+    counts[key] = 0;
+  }
+  for (const tRow of topicRows.results || []) {
+    const key = normalizeTopic(tRow.topic);
+    counts[key] = (counts[key] || 0) + Number(tRow.total || 0);
+  }
+
   return {
     total_sessions: Number(row?.total_sessions || 0),
     total_messages_exchanged: Number(row?.total_messages_exchanged || 0),
     total_messages_purged: Number(row?.total_messages_purged || 0),
     total_risk_alerts: Number(row?.total_risk_alerts || 0),
     avg_duration_seconds: Math.round(Number(row?.avg_duration_seconds || 0) * 100) / 100,
+    topics_breakdown: Object.keys(SESSION_TOPICS).map((key) => ({
+      topic: key,
+      label: topicLabel(key),
+      count: counts[key] || 0,
+    })),
   };
 }
 
 function mapSummaryRow(row) {
+  const topic = normalizeTopic(row.topic);
   return {
     summary_id: row.summary_id,
     started_at: Number(row.started_at),
@@ -406,6 +449,8 @@ function mapSummaryRow(row) {
     purged_messages: Number(row.purged_messages),
     risk_alert_triggered: Boolean(row.risk_alert_triggered),
     cipher_backend: row.cipher_backend,
+    topic,
+    topic_label: topicLabel(topic),
   };
 }
 
@@ -420,6 +465,7 @@ async function handleJoin(request, env) {
       400
     );
   }
+  const participantTopic = normalizeTopic(data.topic);
 
   const now = Date.now() / 1000;
   await env.DB.prepare(
@@ -432,7 +478,7 @@ async function handleJoin(request, env) {
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const partner = await env.DB.prepare(
-      `SELECT user_id, alias, role
+      `SELECT user_id, alias, role, topic
        FROM participants
        WHERE role = ? AND status = 'waiting'
        ORDER BY created_at ASC, rowid ASC
@@ -460,14 +506,19 @@ async function handleJoin(request, env) {
 
     const student = participant.role === "estudante" ? participant : partner;
     const listener = participant.role === "ouvinte" ? participant : partner;
+    const studentTopic =
+      participant.role === "estudante" ? participantTopic : normalizeTopic(partner.topic);
+    const listenerTopic =
+      participant.role === "ouvinte" ? participantTopic : normalizeTopic(partner.topic);
+    const chosenTopic = studentTopic !== "geral" ? studentTopic : listenerTopic;
     const sessionKey = generateSessionKeyB64();
 
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO sessions (
            session_id, student_id, student_alias,
-           listener_id, listener_alias, session_key, cipher_backend, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+           listener_id, listener_alias, session_key, cipher_backend, created_at, topic
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         sessionId,
         student.user_id,
@@ -476,18 +527,20 @@ async function handleJoin(request, env) {
         listener.alias,
         sessionKey,
         CIPHER_BACKEND,
-        now
+        now,
+        chosenTopic
       ),
       env.DB.prepare(
         `INSERT INTO participants (
-           user_id, alias, role, status, session_id, created_at
-         ) VALUES (?, ?, ?, 'paired', ?, ?)`
+           user_id, alias, role, status, session_id, created_at, topic
+         ) VALUES (?, ?, ?, 'paired', ?, ?, ?)`
       ).bind(
         participant.user_id,
         participant.alias,
         participant.role,
         sessionId,
-        now
+        now,
+        participantTopic
       ),
     ]);
 
@@ -500,15 +553,17 @@ async function handleJoin(request, env) {
       session_id: sessionId,
       partner_alias: partner.alias,
       cipher_backend: CIPHER_BACKEND,
+      topic: chosenTopic,
+      topic_label: topicLabel(chosenTopic),
     });
   }
 
   await env.DB.prepare(
     `INSERT INTO participants (
-       user_id, alias, role, status, session_id, created_at
-     ) VALUES (?, ?, ?, 'waiting', NULL, ?)`
+       user_id, alias, role, status, session_id, created_at, topic
+     ) VALUES (?, ?, ?, 'waiting', NULL, ?, ?)`
   )
-    .bind(participant.user_id, participant.alias, participant.role, now)
+    .bind(participant.user_id, participant.alias, participant.role, now, participantTopic)
     .run();
 
   const posRow = await env.DB.prepare(
@@ -525,6 +580,8 @@ async function handleJoin(request, env) {
     role: participant.role,
     status: "waiting",
     queue_position: Number(posRow?.pos || 1),
+    topic: participantTopic,
+    topic_label: topicLabel(participantTopic),
   });
 }
 
@@ -535,7 +592,7 @@ async function handleStatus(url, env) {
   }
 
   const participant = await env.DB.prepare(
-    `SELECT user_id, alias, role, status, session_id, created_at
+    `SELECT user_id, alias, role, status, session_id, created_at, topic
      FROM participants
      WHERE user_id = ?`
   )
@@ -548,7 +605,7 @@ async function handleStatus(url, env) {
 
   if (participant.status === "paired" && participant.session_id) {
     const session = await env.DB.prepare(
-      `SELECT session_id, student_alias, listener_alias, cipher_backend
+      `SELECT session_id, student_alias, listener_alias, cipher_backend, topic
        FROM sessions
        WHERE session_id = ?`
     )
@@ -560,6 +617,7 @@ async function handleStatus(url, env) {
         participant.role === "estudante"
           ? session.listener_alias
           : session.student_alias;
+      const sTopic = normalizeTopic(session.topic);
       return jsonResponse({
         status: "paired",
         user_id: participant.user_id,
@@ -568,6 +626,8 @@ async function handleStatus(url, env) {
         session_id: session.session_id,
         partner_alias: partnerAlias,
         cipher_backend: session.cipher_backend,
+        topic: sTopic,
+        topic_label: topicLabel(sTopic),
       });
     }
   }
@@ -591,12 +651,15 @@ async function handleStatus(url, env) {
       .bind(participant.role, participant.created_at)
       .first();
     const queue = await getQueueStats(env.DB);
+    const pTopic = normalizeTopic(participant.topic);
     return jsonResponse({
       status: "waiting",
       user_id: participant.user_id,
       alias: participant.alias,
       role: participant.role,
       queue_position: Number(posRow?.pos || 1),
+      topic: pTopic,
+      topic_label: topicLabel(pTopic),
       ...queue,
     });
   }
@@ -770,7 +833,7 @@ async function handleEndSession(request, env) {
   const userId = String(data.user_id || "").trim();
 
   const session = await env.DB.prepare(
-    `SELECT session_id, student_id, listener_id, created_at, cipher_backend
+    `SELECT session_id, student_id, listener_id, created_at, cipher_backend, topic
      FROM sessions
      WHERE session_id = ?`
   )
@@ -801,6 +864,7 @@ async function handleEndSession(request, env) {
   const hadRisk = Boolean(msgStats?.had_risk);
   const summaryId = (await sha256Hex(sessionId)).slice(0, 16);
   const durationSeconds = Math.round(Math.max(0, endedAt - startedAt) * 1000) / 1000;
+  const sessionTopic = normalizeTopic(session.topic);
 
   const summary = {
     summary_id: summaryId,
@@ -813,6 +877,8 @@ async function handleEndSession(request, env) {
     purged_messages: msgCount,
     risk_alert_triggered: hadRisk,
     cipher_backend: session.cipher_backend,
+    topic: sessionTopic,
+    topic_label: topicLabel(sessionTopic),
   };
 
   await env.DB.batch([
@@ -824,8 +890,8 @@ async function handleEndSession(request, env) {
     env.DB.prepare(
       `INSERT OR REPLACE INTO session_summaries (
          summary_id, started_at, ended_at, duration_seconds,
-         message_count, purged_messages, risk_alert_triggered, cipher_backend
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+         message_count, purged_messages, risk_alert_triggered, cipher_backend, topic
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       summary.summary_id,
       summary.started_at,
@@ -834,7 +900,8 @@ async function handleEndSession(request, env) {
       summary.message_count,
       summary.purged_messages,
       summary.risk_alert_triggered ? 1 : 0,
-      summary.cipher_backend
+      summary.cipher_backend,
+      summary.topic
     ),
   ]);
 

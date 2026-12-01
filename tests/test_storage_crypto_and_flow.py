@@ -104,16 +104,15 @@ class TestCryptoAndStorage(unittest.TestCase):
             self.assertTrue(parsed["session"]["risk_alert_triggered"])
 
     def test_cloudflare_d1_migration_sql_is_valid_sqlite(self) -> None:
-        migration_path = (
+        migrations_dir = (
             Path(__file__).resolve().parent.parent
             / "cloudflare"
             / "migrations"
-            / "0001_init.sql"
         )
-        sql_script = migration_path.read_text(encoding="utf-8")
         conn = sqlite3.connect(":memory:")
         try:
-            conn.executescript(sql_script)
+            for migration_file in sorted(migrations_dir.glob("*.sql")):
+                conn.executescript(migration_file.read_text(encoding="utf-8"))
             tables = {
                 row[0]
                 for row in conn.execute(
@@ -125,6 +124,11 @@ class TestCryptoAndStorage(unittest.TestCase):
                     tables
                 )
             )
+            summary_cols = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(session_summaries)").fetchall()
+            }
+            self.assertIn("topic", summary_cols)
         finally:
             conn.close()
 
@@ -205,11 +209,12 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
                 return json.loads(resp.read().decode("utf-8"))
 
         try:
-            student = request_json("POST", "/api/join", {"role": "estudante"})
+            student = request_json("POST", "/api/join", {"role": "estudante", "topic": "ansiedade"})
             self.assertEqual(student["status"], "waiting")
 
-            listener = request_json("POST", "/api/join", {"role": "ouvinte"})
+            listener = request_json("POST", "/api/join", {"role": "ouvinte", "topic": "texto-livre-invalido"})
             self.assertEqual(listener["status"], "paired")
+            self.assertEqual(listener["topic"], "ansiedade")
             session_id = listener["session_id"]
 
             sent = request_json(
@@ -240,9 +245,12 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
             self.assertEqual(ended["remaining_messages"], 0)
             self.assertIsNotNone(ended["summary"])
             self.assertEqual(ended["summary"]["message_count"], 1)
+            self.assertEqual(ended["summary"]["topic"], "ansiedade")
 
             stats = request_json("GET", "/api/stats")
             self.assertEqual(stats["sessions"]["total_sessions"], 1)
+            breakdown = {item["topic"]: item["count"] for item in stats["sessions"]["topics_breakdown"]}
+            self.assertEqual(breakdown["ansiedade"], 1)
 
             exported = request_json("GET", "/api/sessions/export")
             self.assertEqual(len(exported["sessions"]), 1)

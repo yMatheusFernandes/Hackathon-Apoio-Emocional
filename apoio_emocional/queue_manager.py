@@ -7,7 +7,13 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 
-from .identity import AnonymousParticipant, UserRole, generate_anonymous_participant
+from .identity import (
+    AnonymousParticipant,
+    UserRole,
+    generate_anonymous_participant,
+    normalize_topic,
+    topic_label,
+)
 from .moderation import ModerationResult, moderate_message
 from .storage import EphemeralStorage, SessionRecord, SessionSummary, StoredMessage
 
@@ -49,6 +55,7 @@ class SupportNetworkManager:
         self._student_queue: deque[AnonymousParticipant] = deque()
         self._listener_queue: deque[AnonymousParticipant] = deque()
         self._participants: dict[str, AnonymousParticipant] = {}
+        self._user_topic: dict[str, str] = {}
         self._user_session: dict[str, str] = {}
         self._ended_sessions_for_user: dict[str, str] = {}
 
@@ -56,11 +63,13 @@ class SupportNetworkManager:
     def storage(self) -> EphemeralStorage:
         return self._storage
 
-    def join(self, role: UserRole | str) -> JoinResult:
+    def join(self, role: UserRole | str, topic: str | None = None) -> JoinResult:
         """Cria um participante anônimo, entra na fila e tenta pareamento imediato."""
         participant = generate_anonymous_participant(role)
+        safe_topic = normalize_topic(topic)
         with self._lock:
             self._participants[participant.user_id] = participant
+            self._user_topic[participant.user_id] = safe_topic
             if participant.role is UserRole.ESTUDANTE:
                 self._student_queue.append(participant)
             else:
@@ -92,8 +101,11 @@ class SupportNetworkManager:
             return None
         student = self._student_queue.popleft()
         listener = self._listener_queue.popleft()
+        student_topic = self._user_topic.get(student.user_id, "geral")
+        listener_topic = self._user_topic.get(listener.user_id, "geral")
+        chosen_topic = student_topic if student_topic != "geral" else listener_topic
         session_id = uuid.uuid4().hex
-        session = self._storage.create_session(session_id, student, listener)
+        session = self._storage.create_session(session_id, student, listener, topic=chosen_topic)
         self._user_session[student.user_id] = session_id
         self._user_session[listener.user_id] = session_id
         self._ended_sessions_for_user.pop(student.user_id, None)
@@ -124,6 +136,8 @@ class SupportNetworkManager:
                         "session_id": session.session_id,
                         "partner_alias": partner_alias,
                         "cipher_backend": session.cipher_backend,
+                        "topic": session.topic,
+                        "topic_label": topic_label(session.topic),
                     }
 
             if user_id in self._ended_sessions_for_user:
@@ -142,12 +156,15 @@ class SupportNetworkManager:
             )
             for index, queued in enumerate(queue, start=1):
                 if queued.user_id == user_id:
+                    user_topic = self._user_topic.get(user_id, "geral")
                     return {
                         "status": "waiting",
                         "user_id": participant.user_id,
                         "alias": participant.alias,
                         "role": participant.role.value,
                         "queue_position": index,
+                        "topic": user_topic,
+                        "topic_label": topic_label(user_topic),
                         "waiting_students": len(self._student_queue),
                         "waiting_listeners": len(self._listener_queue),
                     }
@@ -169,6 +186,7 @@ class SupportNetworkManager:
                 if item.user_id == user_id:
                     queue.remove(item)
                     self._participants.pop(user_id, None)
+                    self._user_topic.pop(user_id, None)
                     return True
             return False
 
