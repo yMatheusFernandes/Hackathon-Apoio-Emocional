@@ -896,7 +896,7 @@ async function handleTyping(request, env) {
   }
 
   const now = Date.now() / 1000;
-  const until = isTyping ? now + 4.5 : 0;
+  const until = isTyping ? now + 6.0 : 0;
   const column =
     userId === session.student_id ? "student_typing_until" : "listener_typing_until";
 

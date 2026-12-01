@@ -269,7 +269,7 @@ class SupportNetworkManager:
             if user_id not in (session.student_id, session.listener_id):
                 raise PermissionError("Participante não pertence a esta sessão.")
             if is_typing:
-                self._typing_until[(session_id, user_id)] = time.time() + 4.5
+                self._typing_until[(session_id, user_id)] = time.time() + 6.0
             else:
                 self._typing_until.pop((session_id, user_id), None)
             self._storage.touch_session(session_id)

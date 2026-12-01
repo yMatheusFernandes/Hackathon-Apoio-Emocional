@@ -318,6 +318,28 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
             self.assertEqual(len(fetched["messages"]), 1)
             self.assertEqual(fetched["messages"][0]["content"], "Estou me sentindo sobrecarregado.")
 
+            # Verifica também digitação no sentido inverso (Ouvinte -> Estudante) e limpeza
+            request_json(
+                "POST",
+                "/api/typing",
+                {"session_id": session_id, "user_id": listener["user_id"], "typing": True},
+            )
+            fetched_student = request_json(
+                "GET",
+                f"/api/messages?session_id={session_id}&user_id={student['user_id']}&after_id=0",
+            )
+            self.assertTrue(fetched_student["partner_typing"])
+            request_json(
+                "POST",
+                "/api/typing",
+                {"session_id": session_id, "user_id": listener["user_id"], "typing": False},
+            )
+            fetched_student_after = request_json(
+                "GET",
+                f"/api/messages?session_id={session_id}&user_id={student['user_id']}&after_id=0",
+            )
+            self.assertFalse(fetched_student_after["partner_typing"])
+
             ended = request_json(
                 "POST",
                 "/api/end",
