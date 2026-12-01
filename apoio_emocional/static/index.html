@@ -548,47 +548,64 @@
     }
 
     .breathing-circle-wrap {
+      position: relative;
       display: flex;
       justify-content: center;
       align-items: center;
-      height: 128px;
-      margin: 8px 0;
+      width: 156px;
+      height: 156px;
+      margin: 10px auto;
+    }
+
+    .breathing-aura {
+      position: absolute;
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      background: rgba(31, 111, 74, 0.16);
+      will-change: transform, opacity;
+      pointer-events: none;
     }
 
     .breathing-circle {
-      width: 72px;
-      height: 72px;
+      position: absolute;
+      width: 84px;
+      height: 84px;
       border-radius: 50%;
-      background: radial-gradient(circle, #2a8c5e 0%, #1f6f4a 100%);
-      box-shadow: 0 0 0 10px rgba(31, 111, 74, 0.14);
+      background: radial-gradient(circle at 35% 30%, #38aa74 0%, #1f6f4a 75%);
+      box-shadow: 0 6px 20px rgba(31, 111, 74, 0.26);
+      will-change: transform;
+      pointer-events: none;
+    }
+
+    .breathing-center-text {
+      position: relative;
+      z-index: 2;
+      color: #fff;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      color: #fff;
+      line-height: 1.15;
+      pointer-events: none;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+    }
+
+    .breathing-center-text span {
       font-weight: 700;
-      font-size: 0.82rem;
-      transition: transform 3.8s ease-in-out, box-shadow 3.8s ease-in-out;
+      font-size: 0.92rem;
     }
 
-    .breathing-circle.inhale {
-      transform: scale(1.45);
-      box-shadow: 0 0 0 18px rgba(31, 111, 74, 0.18);
-    }
-
-    .breathing-circle.hold {
-      transform: scale(1.45);
-      transition-duration: 0.4s;
-    }
-
-    .breathing-circle.exhale {
-      transform: scale(1);
-      transition-duration: 5.8s;
-      box-shadow: 0 0 0 8px rgba(31, 111, 74, 0.1);
+    .breathing-center-text small {
+      font-size: 0.78rem;
+      opacity: 0.92;
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .breathing-circle {
-        transition: none;
+      .breathing-circle,
+      .breathing-aura {
         transform: none !important;
       }
     }
@@ -752,7 +769,12 @@
           Acompanhe o círculo no seu ritmo para desacelerar os batimentos.
         </p>
         <div class="breathing-circle-wrap">
-          <div id="breathing-circle" class="breathing-circle">Inspire</div>
+          <div id="breathing-aura" class="breathing-aura"></div>
+          <div id="breathing-circle" class="breathing-circle"></div>
+          <div class="breathing-center-text">
+            <span id="breathing-circle-label">Inspire</span>
+            <small id="breathing-circle-count">4s</small>
+          </div>
         </div>
         <div id="breathing-step-text" style="font-weight: 600; color: var(--primary-dark); margin-bottom: 10px;">
           Inspire devagar por 4 segundos
@@ -936,7 +958,9 @@
       partnerAlias: null,
       lastMessageId: 0,
       pollTimer: null,
-      breathingTimer: null,
+      breathingRaf: null,
+      breathingStartTs: 0,
+      breathingPausedAtMs: 0,
       breathingPaused: false,
       ecdhPrivateKey: null,
       e2eeSharedKey: null,
@@ -1246,35 +1270,103 @@
     }
 
     const BREATHING_PHASES = [
-      { cls: "inhale", circle: "Inspire", text: "Inspire devagar por 4 segundos", ms: 4000 },
-      { cls: "hold", circle: "Segure", text: "Segure o ar por 4 segundos", ms: 4000 },
-      { cls: "exhale", circle: "Expire", text: "Solte o ar devagar por 6 segundos", ms: 6000 },
+      { key: "inhale", circle: "Inspire", text: "Inspire devagar por 4 segundos", ms: 4000 },
+      { key: "hold", circle: "Segure", text: "Segure o ar por 4 segundos", ms: 4000 },
+      { key: "exhale", circle: "Expire", text: "Solte o ar devagar por 6 segundos", ms: 6000 },
     ];
+    const BREATHING_CYCLE_MS = BREATHING_PHASES.reduce((acc, p) => acc + p.ms, 0);
 
-    function startBreathing() {
+    function easeInOutSine(t) {
+      return 0.5 - Math.cos(Math.PI * t) / 2;
+    }
+
+    function renderBreathingFrame(elapsedMs) {
+      const cyclePos = ((elapsedMs % BREATHING_CYCLE_MS) + BREATHING_CYCLE_MS) % BREATHING_CYCLE_MS;
+      let offset = cyclePos;
+      let phase = BREATHING_PHASES[0];
+      for (const candidate of BREATHING_PHASES) {
+        if (offset < candidate.ms) {
+          phase = candidate;
+          break;
+        }
+        offset -= candidate.ms;
+      }
+
+      const progress = offset / phase.ms;
+      const remainingSec = Math.max(1, Math.ceil((phase.ms - offset) / 1000));
+
+      let scale = 1;
+      let auraScale = 1.05;
+      let auraOpacity = 0.35;
+
+      if (phase.key === "inhale") {
+        const eased = easeInOutSine(progress);
+        scale = 1 + 0.5 * eased;
+        auraScale = 1.05 + 0.72 * eased;
+        auraOpacity = 0.28 + 0.32 * eased;
+      } else if (phase.key === "hold") {
+        const pulse = Math.sin(progress * Math.PI * 2);
+        scale = 1.5 + 0.03 * pulse;
+        auraScale = 1.77 + 0.1 * pulse;
+        auraOpacity = 0.52 + 0.12 * pulse;
+      } else {
+        const eased = easeInOutSine(progress);
+        scale = 1.5 - 0.5 * eased;
+        auraScale = 1.77 - 0.72 * eased;
+        auraOpacity = 0.6 - 0.32 * eased;
+      }
+
+      const circle = document.getElementById("breathing-circle");
+      const aura = document.getElementById("breathing-aura");
+      const labelEl = document.getElementById("breathing-circle-label");
+      const countEl = document.getElementById("breathing-circle-count");
+      const stepEl = document.getElementById("breathing-step-text");
+
+      const reduceMotion = window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!reduceMotion) {
+        circle.style.transform = `scale(${scale.toFixed(4)})`;
+        aura.style.transform = `scale(${auraScale.toFixed(4)})`;
+        aura.style.opacity = auraOpacity.toFixed(3);
+      }
+
+      if (labelEl.textContent !== phase.circle) {
+        labelEl.textContent = phase.circle;
+      }
+      const nextCount = `${remainingSec}s`;
+      if (countEl.textContent !== nextCount) {
+        countEl.textContent = nextCount;
+      }
+      if (stepEl.textContent !== phase.text) {
+        stepEl.textContent = phase.text;
+      }
+    }
+
+    function startBreathing(resetCycle = true) {
       stopBreathing();
       state.breathingPaused = false;
       document.getElementById("breathing-toggle").textContent = "Pausar exercício";
-      let idx = 0;
+      if (resetCycle) {
+        state.breathingPausedAtMs = 0;
+      }
+      state.breathingStartTs = performance.now() - state.breathingPausedAtMs;
 
-      const runPhase = () => {
+      const tick = (now) => {
         if (state.breathingPaused) return;
-        const phase = BREATHING_PHASES[idx];
-        const circle = document.getElementById("breathing-circle");
-        circle.className = `breathing-circle ${phase.cls}`;
-        circle.textContent = phase.circle;
-        document.getElementById("breathing-step-text").textContent = phase.text;
-        idx = (idx + 1) % BREATHING_PHASES.length;
-        state.breathingTimer = setTimeout(runPhase, phase.ms);
+        const elapsed = now - state.breathingStartTs;
+        state.breathingPausedAtMs = elapsed % BREATHING_CYCLE_MS;
+        renderBreathingFrame(elapsed);
+        state.breathingRaf = requestAnimationFrame(tick);
       };
 
-      requestAnimationFrame(runPhase);
+      renderBreathingFrame(state.breathingPausedAtMs);
+      state.breathingRaf = requestAnimationFrame(tick);
     }
 
     function stopBreathing() {
-      if (state.breathingTimer !== null) {
-        clearTimeout(state.breathingTimer);
-        state.breathingTimer = null;
+      if (state.breathingRaf !== null) {
+        cancelAnimationFrame(state.breathingRaf);
+        state.breathingRaf = null;
       }
     }
 
@@ -1285,7 +1377,7 @@
         stopBreathing();
         btn.textContent = "Retomar exercício";
       } else {
-        startBreathing();
+        startBreathing(false);
       }
     }
 
