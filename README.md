@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Rede Anônima de Apoio Emocional para Estudantes (MVP)
 
 Projeto desenvolvido em **Python** atendendo integralmente aos requisitos obrigatórios e diferenciais do desafio **Hackathon — IFPI Campus Piripiri** (*Rede Anônima de Apoio Emocional para Estudantes*).
@@ -115,3 +116,7 @@ O projeto inclui suporte nativo para deploy serverless na Cloudflare utilizando 
    npx wrangler pages deploy
    ```
 6. (Opcional) Para salvar um arquivo `.json` individual por sessão encerrada também na nuvem, crie um bucket R2 (`npx wrangler r2 bucket create apoio-emocional-sessions`) e descomente o bloco `[[r2_buckets]]` no `wrangler.toml`. Sem R2, todos os resumos continuam disponíveis em JSON pelo endpoint `GET /api/sessions/export`.
+=======
+# Hackathon-Apoio-Emocional-
+DESAFIO PRÁTICO DE PROGRAMAÇÃO — HACKATHON Rede Anônima de Apoio Emocional para Estudantes
+>>>>>>> 17579f2 (Initial commit)
