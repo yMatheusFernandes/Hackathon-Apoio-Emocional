@@ -17,8 +17,8 @@ from urllib.parse import parse_qs, urlparse
 
 from .identity import SESSION_TOPICS, topic_label
 from .moderation import CVV_ALERT_MESSAGE
-from .queue_manager import SupportNetworkManager
-from .storage import EphemeralStorage
+from .queue_manager import RateLimitError, SupportNetworkManager
+from .storage import E2EE_CIPHER_BACKEND, EphemeralStorage
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_DB_PATH = Path("data/apoio_emocional.db")
@@ -152,11 +152,12 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                     )
                     return
 
+                manager.cleanup_expired_sessions()
                 session = manager.storage.get_session(session_id)
                 if session is None:
                     self._send_json(
                         HTTPStatus.OK,
-                        {"active": False, "messages": [], "risk_alert_message": None},
+                        {"active": False, "messages": [], "risk_alert_message": None, "partner_typing": False},
                     )
                     return
 
@@ -167,10 +168,12 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                     return
 
                 has_risk = any(msg.risk_alert for msg in messages)
+                partner_typing = manager.is_partner_typing(session_id, user_id)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "active": True,
+                        "partner_typing": partner_typing,
                         "risk_alert_message": CVV_ALERT_MESSAGE if has_risk else None,
                         "messages": [
                             {
@@ -180,6 +183,7 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                                 "sender_role": msg.sender_role.value,
                                 "content": msg.content,
                                 "risk_alert": msg.risk_alert,
+                                "e2ee": msg.e2ee,
                                 "created_at": msg.created_at,
                             }
                             for msg in messages
@@ -204,8 +208,10 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                 role = str(data.get("role", "")).strip().lower()
                 raw_topic = data.get("topic")
                 topic = str(raw_topic) if raw_topic is not None else None
+                raw_pk = data.get("public_key")
+                public_key = str(raw_pk) if raw_pk is not None else None
                 try:
-                    result = manager.join(role, topic=topic)
+                    result = manager.join(role, topic=topic, public_key=public_key)
                 except ValueError:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
@@ -221,16 +227,23 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                     "queue_position": result.queue_position,
                 }
                 if result.session is not None:
+                    is_student = result.participant.role.value == "estudante"
                     partner_alias = (
-                        result.session.listener_alias
-                        if result.participant.role.value == "estudante"
-                        else result.session.student_alias
+                        result.session.listener_alias if is_student else result.session.student_alias
                     )
+                    partner_public_key = (
+                        result.session.listener_public_key
+                        if is_student
+                        else result.session.student_public_key
+                    )
+                    is_e2ee = result.session.cipher_backend == E2EE_CIPHER_BACKEND
                     payload.update(
                         {
                             "session_id": result.session.session_id,
                             "partner_alias": partner_alias,
                             "cipher_backend": result.session.cipher_backend,
+                            "e2ee": is_e2ee,
+                            "partner_public_key": partner_public_key if is_e2ee else None,
                             "topic": result.session.topic,
                             "topic_label": topic_label(result.session.topic),
                         }
@@ -244,10 +257,27 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                 self._send_json(HTTPStatus.OK, {"removed": removed})
                 return
 
+            if path == "/api/typing":
+                session_id = str(data.get("session_id", "")).strip()
+                user_id = str(data.get("user_id", "")).strip()
+                is_typing = bool(data.get("typing", True))
+                try:
+                    manager.set_typing(session_id, user_id, is_typing=is_typing)
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
             if path == "/api/messages":
                 session_id = str(data.get("session_id", "")).strip()
                 sender_id = str(data.get("sender_id", "")).strip()
                 text = str(data.get("text", ""))
+                e2ee = bool(data.get("e2ee", False))
+                risk_alert = bool(data.get("risk_alert", False))
                 if not session_id or not sender_id:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
@@ -255,7 +285,19 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                     )
                     return
                 try:
-                    result = manager.send_message(session_id, sender_id, text)
+                    result = manager.send_message(
+                        session_id,
+                        sender_id,
+                        text,
+                        e2ee=e2ee,
+                        risk_alert=risk_alert,
+                    )
+                except RateLimitError as exc:
+                    self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(exc)})
+                    return
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
                 except LookupError as exc:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
@@ -280,11 +322,36 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                                 "sender_role": msg.sender_role.value,
                                 "content": msg.content,
                                 "risk_alert": msg.risk_alert,
+                                "e2ee": msg.e2ee,
                                 "created_at": msg.created_at,
                             }
                             if msg is not None
                             else None
                         ),
+                    },
+                )
+                return
+
+            if path == "/api/report":
+                session_id = str(data.get("session_id", "")).strip()
+                user_id = str(data.get("user_id", "")).strip()
+                try:
+                    ended = manager.report_and_end_session(session_id, user_id)
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                    return
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "reported": True,
+                        "session_id": ended.session_id,
+                        "purged_messages": ended.purged_messages,
+                        "remaining_messages": ended.remaining_messages,
+                        "summary": ended.summary.to_dict() if ended.summary is not None else None,
                     },
                 )
                 return

@@ -149,7 +149,11 @@ const ABUSE_PATTERNS = [
 ];
 
 const CIPHER_BACKEND = "webcrypto-aes-256-gcm";
+const E2EE_CIPHER_BACKEND = "e2ee-ecdh-p256-aes-gcm";
 const STALE_WAITING_SECONDS = 2 * 60 * 60;
+const SESSION_INACTIVITY_SECONDS = 30 * 60;
+const RATE_LIMIT_MAX_MESSAGES = 8;
+const RATE_LIMIT_WINDOW_SECONDS = 10;
 
 const SESSION_TOPICS = {
   geral: "Desabafo Geral",
@@ -400,6 +404,8 @@ async function getArchiveStats(db) {
            COALESCE(SUM(message_count), 0) AS total_messages_exchanged,
            COALESCE(SUM(purged_messages), 0) AS total_messages_purged,
            COALESCE(SUM(risk_alert_triggered), 0) AS total_risk_alerts,
+           COALESCE(SUM(CASE WHEN ended_reason = 'reported' THEN 1 ELSE 0 END), 0) AS total_reports,
+           COALESCE(SUM(CASE WHEN ended_reason = 'expired_inactivity' THEN 1 ELSE 0 END), 0) AS total_expired,
            COALESCE(AVG(duration_seconds), 0.0) AS avg_duration_seconds
          FROM session_summaries`
       )
@@ -427,6 +433,8 @@ async function getArchiveStats(db) {
     total_messages_exchanged: Number(row?.total_messages_exchanged || 0),
     total_messages_purged: Number(row?.total_messages_purged || 0),
     total_risk_alerts: Number(row?.total_risk_alerts || 0),
+    total_reports: Number(row?.total_reports || 0),
+    total_expired: Number(row?.total_expired || 0),
     avg_duration_seconds: Math.round(Number(row?.avg_duration_seconds || 0) * 100) / 100,
     topics_breakdown: Object.keys(SESSION_TOPICS).map((key) => ({
       topic: key,
@@ -451,7 +459,145 @@ function mapSummaryRow(row) {
     cipher_backend: row.cipher_backend,
     topic,
     topic_label: topicLabel(topic),
+    ended_reason: row.ended_reason || "normal",
   };
+}
+
+async function checkRateLimit(db, actorKey) {
+  const now = Date.now() / 1000;
+  const existing = await db
+    .prepare(`SELECT window_start, request_count FROM rate_limits WHERE actor_key = ?`)
+    .bind(actorKey)
+    .first();
+
+  if (!existing || now - Number(existing.window_start) >= RATE_LIMIT_WINDOW_SECONDS) {
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO rate_limits (actor_key, window_start, request_count)
+         VALUES (?, ?, 1)`
+      )
+      .bind(actorKey, now)
+      .run();
+    return true;
+  }
+
+  const count = Number(existing.request_count || 0);
+  if (count >= RATE_LIMIT_MAX_MESSAGES) {
+    return false;
+  }
+
+  await db
+    .prepare(`UPDATE rate_limits SET request_count = ? WHERE actor_key = ?`)
+    .bind(count + 1, actorKey)
+    .run();
+  return true;
+}
+
+async function finalizeSessionEnd(env, session, reason = "normal") {
+  const safeReason = ["normal", "reported", "expired_inactivity"].includes(reason)
+    ? reason
+    : "normal";
+  const msgStats = await env.DB.prepare(
+    `SELECT COUNT(*) AS msg_count, COALESCE(MAX(risk_alert), 0) AS had_risk
+     FROM messages
+     WHERE session_id = ?`
+  )
+    .bind(session.session_id)
+    .first();
+
+  const endedAt = Date.now() / 1000;
+  const startedAt = Number(session.created_at);
+  const msgCount = Number(msgStats?.msg_count || 0);
+  const hadRisk = Boolean(msgStats?.had_risk);
+  const summaryId = (await sha256Hex(session.session_id)).slice(0, 16);
+  const durationSeconds = Math.round(Math.max(0, endedAt - startedAt) * 1000) / 1000;
+  const sessionTopic = normalizeTopic(session.topic);
+
+  const summary = {
+    summary_id: summaryId,
+    started_at: startedAt,
+    started_at_iso: isoUtc(startedAt),
+    ended_at: endedAt,
+    ended_at_iso: isoUtc(endedAt),
+    duration_seconds: durationSeconds,
+    message_count: msgCount,
+    purged_messages: msgCount,
+    risk_alert_triggered: hadRisk,
+    cipher_backend: session.cipher_backend,
+    topic: sessionTopic,
+    topic_label: topicLabel(sessionTopic),
+    ended_reason: safeReason,
+  };
+
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM messages WHERE session_id = ?`).bind(session.session_id),
+    env.DB.prepare(`DELETE FROM sessions WHERE session_id = ?`).bind(session.session_id),
+    env.DB.prepare(
+      `UPDATE participants SET status = 'ended' WHERE session_id = ?`
+    ).bind(session.session_id),
+    env.DB.prepare(
+      `INSERT OR REPLACE INTO session_summaries (
+         summary_id, started_at, ended_at, duration_seconds,
+         message_count, purged_messages, risk_alert_triggered,
+         cipher_backend, topic, ended_reason
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      summary.summary_id,
+      summary.started_at,
+      summary.ended_at,
+      summary.duration_seconds,
+      summary.message_count,
+      summary.purged_messages,
+      summary.risk_alert_triggered ? 1 : 0,
+      summary.cipher_backend,
+      summary.topic,
+      summary.ended_reason
+    ),
+  ]);
+
+  if (env.ARCHIVE_BUCKET) {
+    const compactStamp = summary.ended_at_iso.replace(/[-:]/g, "");
+    const objectKey = `sessions/session_${compactStamp}_${summary.summary_id}.json`;
+    await env.ARCHIVE_BUCKET.put(
+      objectKey,
+      JSON.stringify(
+        {
+          schema_version: 1,
+          privacy_note:
+            "Resumo estritamente anonimo; sem PII e sem conteudo de mensagens.",
+          session: summary,
+        },
+        null,
+        2
+      ),
+      { httpMetadata: { contentType: "application/json; charset=utf-8" } }
+    );
+  }
+
+  return summary;
+}
+
+async function purgeExpiredSessions(env) {
+  const now = Date.now() / 1000;
+  const cutoff = now - SESSION_INACTIVITY_SECONDS;
+  const expiredRows = await env.DB.prepare(
+    `SELECT session_id, student_id, listener_id, created_at, cipher_backend, topic
+     FROM sessions
+     WHERE (CASE WHEN last_activity_at > 0 THEN last_activity_at ELSE created_at END) < ?
+     LIMIT 20`
+  )
+    .bind(cutoff)
+    .all();
+
+  for (const session of expiredRows.results || []) {
+    await finalizeSessionEnd(env, session, "expired_inactivity");
+  }
+
+  await env.DB.prepare(
+    `DELETE FROM rate_limits WHERE window_start < ?`
+  )
+    .bind(now - 60)
+    .run();
 }
 
 async function handleJoin(request, env) {
@@ -466,19 +612,28 @@ async function handleJoin(request, env) {
     );
   }
   const participantTopic = normalizeTopic(data.topic);
+  const publicKey =
+    typeof data.public_key === "string" &&
+    data.public_key.trim().length >= 20 &&
+    data.public_key.trim().length <= 2048
+      ? data.public_key.trim()
+      : null;
 
   const now = Date.now() / 1000;
-  await env.DB.prepare(
-    `DELETE FROM participants WHERE status = 'waiting' AND created_at < ?`
-  )
-    .bind(now - STALE_WAITING_SECONDS)
-    .run();
+  await Promise.all([
+    env.DB.prepare(
+      `DELETE FROM participants WHERE status = 'waiting' AND created_at < ?`
+    )
+      .bind(now - STALE_WAITING_SECONDS)
+      .run(),
+    purgeExpiredSessions(env),
+  ]);
 
   const partnerRole = participant.role === "estudante" ? "ouvinte" : "estudante";
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const partner = await env.DB.prepare(
-      `SELECT user_id, alias, role, topic
+      `SELECT user_id, alias, role, topic, public_key
        FROM participants
        WHERE role = ? AND status = 'waiting'
        ORDER BY created_at ASC, rowid ASC
@@ -511,14 +666,22 @@ async function handleJoin(request, env) {
     const listenerTopic =
       participant.role === "ouvinte" ? participantTopic : normalizeTopic(partner.topic);
     const chosenTopic = studentTopic !== "geral" ? studentTopic : listenerTopic;
-    const sessionKey = generateSessionKeyB64();
+
+    const studentPk =
+      participant.role === "estudante" ? publicKey : partner.public_key || null;
+    const listenerPk =
+      participant.role === "ouvinte" ? publicKey : partner.public_key || null;
+    const useE2EE = Boolean(studentPk && listenerPk);
+    const cipherBackend = useE2EE ? E2EE_CIPHER_BACKEND : CIPHER_BACKEND;
+    const sessionKey = useE2EE ? "e2ee-client-managed" : generateSessionKeyB64();
 
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO sessions (
            session_id, student_id, student_alias,
-           listener_id, listener_alias, session_key, cipher_backend, created_at, topic
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           listener_id, listener_alias, session_key, cipher_backend,
+           created_at, topic, student_public_key, listener_public_key, last_activity_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         sessionId,
         student.user_id,
@@ -526,21 +689,25 @@ async function handleJoin(request, env) {
         listener.user_id,
         listener.alias,
         sessionKey,
-        CIPHER_BACKEND,
+        cipherBackend,
         now,
-        chosenTopic
+        chosenTopic,
+        studentPk,
+        listenerPk,
+        now
       ),
       env.DB.prepare(
         `INSERT INTO participants (
-           user_id, alias, role, status, session_id, created_at, topic
-         ) VALUES (?, ?, ?, 'paired', ?, ?, ?)`
+           user_id, alias, role, status, session_id, created_at, topic, public_key
+         ) VALUES (?, ?, ?, 'paired', ?, ?, ?, ?)`
       ).bind(
         participant.user_id,
         participant.alias,
         participant.role,
         sessionId,
         now,
-        participantTopic
+        participantTopic,
+        publicKey
       ),
     ]);
 
@@ -552,7 +719,9 @@ async function handleJoin(request, env) {
       queue_position: null,
       session_id: sessionId,
       partner_alias: partner.alias,
-      cipher_backend: CIPHER_BACKEND,
+      cipher_backend: cipherBackend,
+      e2ee: useE2EE,
+      partner_public_key: useE2EE ? partner.public_key : null,
       topic: chosenTopic,
       topic_label: topicLabel(chosenTopic),
     });
@@ -560,10 +729,17 @@ async function handleJoin(request, env) {
 
   await env.DB.prepare(
     `INSERT INTO participants (
-       user_id, alias, role, status, session_id, created_at, topic
-     ) VALUES (?, ?, ?, 'waiting', NULL, ?, ?)`
+       user_id, alias, role, status, session_id, created_at, topic, public_key
+     ) VALUES (?, ?, ?, 'waiting', NULL, ?, ?, ?)`
   )
-    .bind(participant.user_id, participant.alias, participant.role, now, participantTopic)
+    .bind(
+      participant.user_id,
+      participant.alias,
+      participant.role,
+      now,
+      participantTopic,
+      publicKey
+    )
     .run();
 
   const posRow = await env.DB.prepare(
@@ -591,6 +767,8 @@ async function handleStatus(url, env) {
     return jsonResponse({ error: "Parâmetro user_id é obrigatório." }, 400);
   }
 
+  await purgeExpiredSessions(env);
+
   const participant = await env.DB.prepare(
     `SELECT user_id, alias, role, status, session_id, created_at, topic
      FROM participants
@@ -605,7 +783,8 @@ async function handleStatus(url, env) {
 
   if (participant.status === "paired" && participant.session_id) {
     const session = await env.DB.prepare(
-      `SELECT session_id, student_alias, listener_alias, cipher_backend, topic
+      `SELECT session_id, student_alias, listener_alias, cipher_backend, topic,
+              student_public_key, listener_public_key
        FROM sessions
        WHERE session_id = ?`
     )
@@ -613,10 +792,12 @@ async function handleStatus(url, env) {
       .first();
 
     if (session) {
-      const partnerAlias =
-        participant.role === "estudante"
-          ? session.listener_alias
-          : session.student_alias;
+      const isStudent = participant.role === "estudante";
+      const partnerAlias = isStudent ? session.listener_alias : session.student_alias;
+      const partnerPublicKey = isStudent
+        ? session.listener_public_key
+        : session.student_public_key;
+      const isE2EE = session.cipher_backend === E2EE_CIPHER_BACKEND;
       const sTopic = normalizeTopic(session.topic);
       return jsonResponse({
         status: "paired",
@@ -626,6 +807,8 @@ async function handleStatus(url, env) {
         session_id: session.session_id,
         partner_alias: partnerAlias,
         cipher_backend: session.cipher_backend,
+        e2ee: isE2EE,
+        partner_public_key: isE2EE ? partnerPublicKey : null,
         topic: sTopic,
         topic_label: topicLabel(sTopic),
       });
@@ -678,18 +861,60 @@ async function handleLeave(request, env) {
   return jsonResponse({ removed: (res.meta?.changes || 0) > 0 });
 }
 
+async function handleTyping(request, env) {
+  const data = await readJsonBody(request);
+  const sessionId = String(data.session_id || "").trim();
+  const userId = String(data.user_id || "").trim();
+  const isTyping = data.typing !== false;
+
+  if (!sessionId || !userId) {
+    return jsonResponse({ error: "session_id e user_id são obrigatórios." }, 400);
+  }
+
+  const session = await env.DB.prepare(
+    `SELECT session_id, student_id, listener_id
+     FROM sessions
+     WHERE session_id = ?`
+  )
+    .bind(sessionId)
+    .first();
+
+  if (!session) {
+    return jsonResponse({ error: "Sessão inexistente ou já encerrada." }, 404);
+  }
+  if (userId !== session.student_id && userId !== session.listener_id) {
+    return jsonResponse({ error: "Participante não pertence a esta sessão." }, 403);
+  }
+
+  const now = Date.now() / 1000;
+  const until = isTyping ? now + 4.5 : 0;
+  const column =
+    userId === session.student_id ? "student_typing_until" : "listener_typing_until";
+
+  await env.DB.prepare(
+    `UPDATE sessions SET ${column} = ?, last_activity_at = ? WHERE session_id = ?`
+  )
+    .bind(until, now, sessionId)
+    .run();
+
+  return jsonResponse({ ok: true });
+}
+
 async function handlePostMessage(request, env) {
   const data = await readJsonBody(request);
   const sessionId = String(data.session_id || "").trim();
   const senderId = String(data.sender_id || "").trim();
   const text = String(data.text || "");
+  const isE2EE = Boolean(data.e2ee);
+  const clientRiskAlert = Boolean(data.risk_alert);
 
   if (!sessionId || !senderId) {
     return jsonResponse({ error: "session_id e sender_id são obrigatórios." }, 400);
   }
 
   const session = await env.DB.prepare(
-    `SELECT session_id, student_id, student_alias, listener_id, listener_alias, session_key
+    `SELECT session_id, student_id, student_alias, listener_id, listener_alias,
+            session_key, cipher_backend
      FROM sessions
      WHERE session_id = ?`
   )
@@ -701,6 +926,72 @@ async function handlePostMessage(request, env) {
   }
   if (senderId !== session.student_id && senderId !== session.listener_id) {
     return jsonResponse({ error: "Participante não pertence a esta sessão." }, 403);
+  }
+
+  const allowedByRate = await checkRateLimit(env.DB, senderId);
+  if (!allowedByRate) {
+    return jsonResponse(
+      { error: "Muitas mensagens em pouco tempo. Aguarde alguns segundos." },
+      429
+    );
+  }
+
+  const senderRole = senderId === session.student_id ? "estudante" : "ouvinte";
+  const senderAlias =
+    senderRole === "estudante" ? session.student_alias : session.listener_alias;
+  const typingColumn =
+    senderRole === "estudante" ? "student_typing_until" : "listener_typing_until";
+  const createdAt = Date.now() / 1000;
+
+  if (isE2EE) {
+    if (session.cipher_backend !== E2EE_CIPHER_BACKEND) {
+      return jsonResponse(
+        { error: "Sessão atual não utiliza criptografia ponta a ponta." },
+        400
+      );
+    }
+    const cleanPayload = text.trim();
+    if (!cleanPayload || cleanPayload.length > 8192) {
+      return jsonResponse({ error: "Carga cifrada E2EE inválida." }, 400);
+    }
+
+    const [insertRes] = await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO messages (
+           session_id, sender_id, sender_alias, sender_role,
+           ciphertext, risk_alert, e2ee, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+      ).bind(
+        sessionId,
+        senderId,
+        senderAlias,
+        senderRole,
+        cleanPayload,
+        clientRiskAlert ? 1 : 0,
+        createdAt
+      ),
+      env.DB.prepare(
+        `UPDATE sessions SET last_activity_at = ?, ${typingColumn} = 0 WHERE session_id = ?`
+      ).bind(createdAt, sessionId),
+    ]);
+
+    return jsonResponse({
+      allowed: true,
+      abuse_detected: false,
+      risk_detected: clientRiskAlert,
+      feedback_message: null,
+      risk_alert_message: clientRiskAlert ? CVV_ALERT_MESSAGE : null,
+      message: {
+        id: Number(insertRes.meta?.last_row_id || 0),
+        sender_id: senderId,
+        sender_alias: senderAlias,
+        sender_role: senderRole,
+        content: cleanPayload,
+        risk_alert: clientRiskAlert,
+        e2ee: true,
+        created_at: createdAt,
+      },
+    });
   }
 
   const moderation = moderateMessage(text);
@@ -716,19 +1007,15 @@ async function handlePostMessage(request, env) {
   }
 
   const cleanText = text.trim();
-  const senderRole = senderId === session.student_id ? "estudante" : "ouvinte";
-  const senderAlias =
-    senderRole === "estudante" ? session.student_alias : session.listener_alias;
   const ciphertext = await encryptText(session.session_key, cleanText);
-  const createdAt = Date.now() / 1000;
 
-  const insertRes = await env.DB.prepare(
-    `INSERT INTO messages (
-       session_id, sender_id, sender_alias, sender_role,
-       ciphertext, risk_alert, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
+  const [insertRes] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO messages (
+         session_id, sender_id, sender_alias, sender_role,
+         ciphertext, risk_alert, e2ee, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)`
+    ).bind(
       sessionId,
       senderId,
       senderAlias,
@@ -736,8 +1023,11 @@ async function handlePostMessage(request, env) {
       ciphertext,
       moderation.risk_detected ? 1 : 0,
       createdAt
-    )
-    .run();
+    ),
+    env.DB.prepare(
+      `UPDATE sessions SET last_activity_at = ?, ${typingColumn} = 0 WHERE session_id = ?`
+    ).bind(createdAt, sessionId),
+  ]);
 
   return jsonResponse({
     allowed: true,
@@ -752,6 +1042,7 @@ async function handlePostMessage(request, env) {
       sender_role: senderRole,
       content: cleanText,
       risk_alert: moderation.risk_detected,
+      e2ee: false,
       created_at: createdAt,
     },
   });
@@ -771,8 +1062,11 @@ async function handleGetMessages(url, env) {
     );
   }
 
+  await purgeExpiredSessions(env);
+
   const session = await env.DB.prepare(
-    `SELECT session_id, student_id, listener_id, session_key
+    `SELECT session_id, student_id, listener_id, session_key, cipher_backend,
+            student_typing_until, listener_typing_until
      FROM sessions
      WHERE session_id = ?`
   )
@@ -782,6 +1076,7 @@ async function handleGetMessages(url, env) {
   if (!session) {
     return jsonResponse({
       active: false,
+      partner_typing: false,
       messages: [],
       risk_alert_message: null,
     });
@@ -794,8 +1089,15 @@ async function handleGetMessages(url, env) {
     );
   }
 
+  const now = Date.now() / 1000;
+  const partnerTypingUntil =
+    userId === session.student_id
+      ? Number(session.listener_typing_until || 0)
+      : Number(session.student_typing_until || 0);
+  const partnerTyping = partnerTypingUntil > now;
+
   const rows = await env.DB.prepare(
-    `SELECT id, sender_id, sender_alias, sender_role, ciphertext, risk_alert, created_at
+    `SELECT id, sender_id, sender_alias, sender_role, ciphertext, risk_alert, e2ee, created_at
      FROM messages
      WHERE session_id = ? AND id > ?
      ORDER BY id ASC`
@@ -806,7 +1108,10 @@ async function handleGetMessages(url, env) {
   const messages = [];
   let hasRisk = false;
   for (const row of rows.results || []) {
-    const content = await decryptText(session.session_key, row.ciphertext);
+    const msgE2EE = Boolean(row.e2ee);
+    const content = msgE2EE
+      ? String(row.ciphertext)
+      : await decryptText(session.session_key, row.ciphertext);
     const riskAlert = Boolean(row.risk_alert);
     if (riskAlert) hasRisk = true;
     messages.push({
@@ -816,18 +1121,20 @@ async function handleGetMessages(url, env) {
       sender_role: row.sender_role,
       content,
       risk_alert: riskAlert,
+      e2ee: msgE2EE,
       created_at: Number(row.created_at),
     });
   }
 
   return jsonResponse({
     active: true,
+    partner_typing: partnerTyping,
     risk_alert_message: hasRisk ? CVV_ALERT_MESSAGE : null,
     messages,
   });
 }
 
-async function handleEndSession(request, env) {
+async function handleEndOrReportSession(request, env, reason = "normal") {
   const data = await readJsonBody(request);
   const sessionId = String(data.session_id || "").trim();
   const userId = String(data.user_id || "").trim();
@@ -850,83 +1157,11 @@ async function handleEndSession(request, env) {
     );
   }
 
-  const msgStats = await env.DB.prepare(
-    `SELECT COUNT(*) AS msg_count, COALESCE(MAX(risk_alert), 0) AS had_risk
-     FROM messages
-     WHERE session_id = ?`
-  )
-    .bind(sessionId)
-    .first();
-
-  const endedAt = Date.now() / 1000;
-  const startedAt = Number(session.created_at);
-  const msgCount = Number(msgStats?.msg_count || 0);
-  const hadRisk = Boolean(msgStats?.had_risk);
-  const summaryId = (await sha256Hex(sessionId)).slice(0, 16);
-  const durationSeconds = Math.round(Math.max(0, endedAt - startedAt) * 1000) / 1000;
-  const sessionTopic = normalizeTopic(session.topic);
-
-  const summary = {
-    summary_id: summaryId,
-    started_at: startedAt,
-    started_at_iso: isoUtc(startedAt),
-    ended_at: endedAt,
-    ended_at_iso: isoUtc(endedAt),
-    duration_seconds: durationSeconds,
-    message_count: msgCount,
-    purged_messages: msgCount,
-    risk_alert_triggered: hadRisk,
-    cipher_backend: session.cipher_backend,
-    topic: sessionTopic,
-    topic_label: topicLabel(sessionTopic),
-  };
-
-  await env.DB.batch([
-    env.DB.prepare(`DELETE FROM messages WHERE session_id = ?`).bind(sessionId),
-    env.DB.prepare(`DELETE FROM sessions WHERE session_id = ?`).bind(sessionId),
-    env.DB.prepare(
-      `UPDATE participants SET status = 'ended' WHERE session_id = ?`
-    ).bind(sessionId),
-    env.DB.prepare(
-      `INSERT OR REPLACE INTO session_summaries (
-         summary_id, started_at, ended_at, duration_seconds,
-         message_count, purged_messages, risk_alert_triggered, cipher_backend, topic
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      summary.summary_id,
-      summary.started_at,
-      summary.ended_at,
-      summary.duration_seconds,
-      summary.message_count,
-      summary.purged_messages,
-      summary.risk_alert_triggered ? 1 : 0,
-      summary.cipher_backend,
-      summary.topic
-    ),
-  ]);
-
-  if (env.ARCHIVE_BUCKET) {
-    const compactStamp = summary.ended_at_iso.replace(/[-:]/g, "");
-    const objectKey = `sessions/session_${compactStamp}_${summary.summary_id}.json`;
-    await env.ARCHIVE_BUCKET.put(
-      objectKey,
-      JSON.stringify(
-        {
-          schema_version: 1,
-          privacy_note:
-            "Resumo estritamente anonimo; sem PII e sem conteudo de mensagens.",
-          session: summary,
-        },
-        null,
-        2
-      ),
-      { httpMetadata: { contentType: "application/json; charset=utf-8" } }
-    );
-  }
-
+  const summary = await finalizeSessionEnd(env, session, reason);
   return jsonResponse({
+    reported: reason === "reported",
     session_id: sessionId,
-    purged_messages: msgCount,
+    purged_messages: summary.purged_messages,
     remaining_messages: 0,
     summary,
   });
@@ -976,6 +1211,7 @@ export default {
 
     try {
       if (request.method === "GET" && pathname === "/api/health") {
+        await purgeExpiredSessions(env);
         const [queue, feedback, stats] = await Promise.all([
           getQueueStats(env.DB),
           getFeedbackSummary(env.DB),
@@ -985,6 +1221,7 @@ export default {
       }
 
       if (request.method === "GET" && pathname === "/api/stats") {
+        await purgeExpiredSessions(env);
         const [queue, feedback, sessions] = await Promise.all([
           getQueueStats(env.DB),
           getFeedbackSummary(env.DB),
@@ -1013,12 +1250,20 @@ export default {
         return await handleLeave(request, env);
       }
 
+      if (request.method === "POST" && pathname === "/api/typing") {
+        return await handleTyping(request, env);
+      }
+
       if (request.method === "POST" && pathname === "/api/messages") {
         return await handlePostMessage(request, env);
       }
 
       if (request.method === "POST" && pathname === "/api/end") {
-        return await handleEndSession(request, env);
+        return await handleEndOrReportSession(request, env, "normal");
+      }
+
+      if (request.method === "POST" && pathname === "/api/report") {
+        return await handleEndOrReportSession(request, env, "reported");
       }
 
       if (request.method === "POST" && pathname === "/api/feedback") {
@@ -1043,5 +1288,9 @@ export default {
       }
       return jsonResponse({ error: "Erro interno no servidor." }, 500);
     }
+  },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(purgeExpiredSessions(env));
   },
 };

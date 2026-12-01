@@ -149,6 +149,27 @@
     .btn-secondary { background: #e8eeea; color: var(--text); }
     .btn-danger { background: #c93b3b; color: #fff; }
     .btn-danger:hover { background: #a82b2b; }
+    .btn-report {
+      background: #fff5e6;
+      color: #7c4d08;
+      border: 1px solid var(--warn-border);
+    }
+    .btn-report:hover { background: #fde9ca; }
+
+    .session-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .typing-indicator {
+      min-height: 20px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      font-style: italic;
+      margin-bottom: 6px;
+    }
 
     .session-bar {
       display: flex;
@@ -303,8 +324,12 @@
         align-items: stretch;
       }
 
-      .session-bar .btn-danger {
+      .session-actions {
         width: 100%;
+      }
+
+      .session-actions .btn {
+        flex: 1 1 140px;
       }
 
       .chat-box {
@@ -709,9 +734,14 @@
           <span class="badge" id="chat-self-badge"></span>
           <span class="badge badge-partner" id="chat-partner-badge"></span>
           <span class="badge" id="chat-topic-badge"></span>
-          <span class="badge" id="chat-crypto-badge" title="Criptografia temporária em repouso"></span>
+          <span class="badge" id="chat-crypto-badge" title="Criptografia ativa na sessão"></span>
         </div>
-        <button class="btn btn-danger" onclick="endSession()">Encerrar Sessão</button>
+        <div class="session-actions">
+          <button type="button" class="btn btn-report" onclick="reportSession()" title="Encerrar imediatamente e registrar alerta anônimo de desconforto">
+            Sair e Denunciar
+          </button>
+          <button type="button" class="btn btn-danger" onclick="endSession()">Encerrar Sessão</button>
+        </div>
       </div>
 
       <div id="listener-guide" class="listener-guide hidden">
@@ -732,6 +762,7 @@
       <div id="abuse-banner" class="alert-banner alert-abuse hidden" role="alert"></div>
 
       <div id="chat-box" class="chat-box" aria-live="polite"></div>
+      <div id="typing-indicator" class="typing-indicator" aria-live="polite"></div>
 
       <form class="chat-form" onsubmit="sendMessage(event)">
         <input
@@ -740,6 +771,7 @@
           maxlength="1000"
           placeholder="Escreva sua mensagem com respeito e empatia..."
           autocomplete="off"
+          oninput="notifyTyping()"
         />
         <button class="btn btn-primary" type="submit">Enviar</button>
       </form>
@@ -794,6 +826,40 @@
     </div>
   </div>
 
+  <!-- MODAL: SAIR E DENUNCIAR COM SEGURANÇA -->
+  <div id="report-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="report-modal-title" onclick="if (event.target === this) closeReportModal()">
+    <div class="modal-card" style="border-top: 4px solid var(--warn-border);">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+        <h2 id="report-modal-title" style="margin: 0; font-size: 1.15rem; color: #7c4d08;">Sair e Denunciar Conversa</h2>
+        <button type="button" class="btn btn-secondary" style="min-height: 36px; padding: 6px 12px;" onclick="closeReportModal()">Voltar</button>
+      </div>
+      <div class="alert-banner alert-abuse" style="margin-bottom: 12px;">
+        <strong>Você está protegido(a):</strong> esta conversa será encerrada imediatamente e todas as mensagens e chaves criptográficas serão apagadas definitivamente.
+      </div>
+      <p style="font-size: 0.9rem; color: var(--muted); margin-top: 0;">
+        Um alerta anônimo de segurança será contabilizado nas estatísticas da rede — sem identificar você, o outro participante ou qualquer conteúdo da conversa.
+      </p>
+      <div style="margin-bottom: 16px;">
+        <div style="font-size: 0.85rem; font-weight: 600; margin-bottom: 8px; color: var(--text);">
+          Motivo (opcional, apenas para seu conforto — não expõe dados):
+        </div>
+        <div class="topic-chips" id="report-reason-chips" role="group" aria-label="Motivo da denúncia">
+          <button type="button" class="topic-chip" data-reason="desrespeito" aria-pressed="true" onclick="selectReportReason('desrespeito')">Linguagem ofensiva ou desrespeito</button>
+          <button type="button" class="topic-chip" data-reason="desconforto" aria-pressed="false" onclick="selectReportReason('desconforto')">Não me senti confortável</button>
+          <button type="button" class="topic-chip" data-reason="risco" aria-pressed="false" onclick="selectReportReason('risco')">Situação preocupante / risco</button>
+        </div>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+        <button type="button" id="confirm-report-btn" class="btn btn-danger" style="flex: 1 1 200px;" onclick="confirmReportSession()">
+          Confirmar e Encerrar Agora
+        </button>
+        <button type="button" class="btn btn-secondary" style="flex: 1 1 140px;" onclick="closeReportModal()">
+          Cancelar
+        </button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const state = {
       userId: null,
@@ -806,7 +872,173 @@
       pollTimer: null,
       breathingTimer: null,
       breathingPaused: false,
+      ecdhPrivateKey: null,
+      e2eeSharedKey: null,
+      lastTypingSentAt: 0,
     };
+
+    const CLIENT_CVV_ALERT =
+      "Você não está sozinho(a). Se estiver passando por uma crise ou pensando em se machucar, " +
+      "procure apoio profissional imediatamente: CVV (Centro de Valorização da Vida) — " +
+      "ligue 188 (ligação gratuita, 24 horas) ou acesse o chat em cvv.org.br.";
+
+    const CLIENT_ABUSE_MSG =
+      "Mensagem bloqueada pela moderação: este espaço é para acolhimento seguro e respeitoso. " +
+      "Ofensas, xingamentos ou discurso de ódio não são permitidos.";
+
+    const CLIENT_LEET_MAP = {
+      "@": "a", "4": "a", "3": "e", "1": "i", "0": "o", "5": "s", "$": "s", "7": "t",
+    };
+
+    const CLIENT_RISK_PATTERNS = [
+      /\bsuicid\w*\b/, /\bme\s+matar\b/, /\bquero\s+morrer\b/, /\bvou\s+morrer\b/,
+      /\bdesejo\s+morrer\b/, /\bprefiro\s+morrer\b/, /\bvontade\s+de\s+morrer\b/,
+      /\bpensando\s+em\s+(?:morrer|me\s+matar)\b/, /\btirar\s+(?:a\s+)?minha\s+vida\b/,
+      /\bacabar\s+com\s+(?:a\s+minha\s+vida|tudo)\b/, /\bnao\s+quero\s+mais\s+viver\b/,
+      /\bnao\s+agu[e]?nto\s+mais\s+viver\b/, /\bdesistir\s+de\s+viver\b/,
+      /\bnao\s+faz\s+(?:mais\s+)?sentido\s+viver\b/, /\bnao\s+vale\s+a\s+pena\s+viver\b/,
+      /\bsem\s+vontade\s+de\s+viver\b/, /\bsem\s+razao\s+(?:para|pra)\s+viver\b/,
+      /\bdormir\s+e\s+nao\s+acordar\b/, /\bnao\s+quero\s+acordar\b/, /\bautomutil\w*\b/,
+      /\bme\s+cortar\b/, /\bcortar\s+os\s+pulsos\b/, /\bme\s+machucar\b/,
+      /\bme\s+ferir\b/, /\bme\s+enforcar\b/, /\bmorrer\s+logo\b/,
+      /\bmelhor\s+estar\s+mort[oa]\b/, /\bquero\s+(?:sumir|desaparecer)\s+(?:para|pra)\s+sempre\b/,
+    ];
+
+    const CLIENT_ABUSE_PATTERNS = [
+      /\bcaralh[oa]s?\b/, /\bc\*ralh[oa]s?\b/, /\bkrl\b/, /\bpor+a+s?\b/, /\bp\*r+a+s?\b/,
+      /\bmerda+s?\b/, /\bm\*rda+s?\b/, /\bbosta+s?\b/, /\bb\*sta+s?\b/,
+      /\bfoda(?:\s*se)?\b/, /\bfodase\b/, /\bf\*d[ae](?:\s*se)?\b/, /\bf[ou]d[ae]r\b/,
+      /\bf[ou]did[oa]s?\b/, /\bvsf\b/, /\bvtnc\b/, /\bvtmnc\b/, /\btnc\b/, /\bpqp\b/, /\bpnc\b/,
+      /\bfilh[oa]\s+da\s+puta\b/, /\bfdps?\b/, /\bputa+s?\b/, /\bp\*ta+s?\b/, /\bputaria\b/,
+      /\bb[ou]ceta+s?\b/, /\bb\*ceta+s?\b/, /\bxoxota+s?\b/, /\bxereca+s?\b/, /\bpiroca+s?\b/,
+      /\bboquete+s?\b/, /\bpunheta+s?\b/, /\b(?:no|pro|teu|seu|meu|o|esse|pau\s+no)\s+cu\b/,
+      /\bcuz[a]?o+\b/, /\bcuzinho\b/, /\bidi[o]+ta\w*\b/, /\bimbecil\w*\b/, /\bbur+o+s?\b/,
+      /\bbur+a+s?\b/, /\botari[oa]s?\b/, /\bbabaca\w*\b/, /\btrouxa\w*\b/, /\bpanaca\w*\b/,
+      /\bescrot[oa]s?\b/, /\barrombad[oa]s?\b/, /\bcorn[oa]s?\b/, /\bchifrud[oa]s?\b/,
+      /\bvagabund[oa]s?\b/, /\bvadia+s?\b/, /\bpiranha+s?\b/, /\bbiscate+s?\b/,
+      /\bprostituta+s?\b/, /\bdesgracad[oa]s?\b/, /\bdesgraca\b/, /\bmaldit[oa]s?\b/,
+      /\bcretin[oa]s?\b/, /\bcanalha+s?\b/, /\bpilantra+s?\b/, /\bverme+s?\b/, /\bescoria\b/,
+      /\bnojent[oa]s?\b/, /\binutil\b/, /\blixo\s+humano\b/, /\bvoce\s+e\s+um\s+lixo\b/,
+      /\bseu\s+lixo\b/, /\bsua\s+lixo\b/, /\bviad[oa]\w*\b/, /\bbicha\w*\b/, /\bsapatao\b/,
+      /\btraveco+s?\b/, /\bboiola+s?\b/, /\bpreto\s+imundo\b/, /\bneguinho\s+imundo\b/,
+      /\bmacaco\b/, /\bcrioulo\b/, /\bretardad[oa]s?\b/, /\baleijad[oa]s?\b/,
+      /\bmongoloid[eo]s?\b/, /\bnazista+s?\b/, /\bse\s+mata\b/, /\bvai\s+se\s+matar\b/,
+      /\bvai\s+morrer\b/, /\btomara\s+que\s+morra\b/, /\bte\s+odeio\b/,
+      /\bninguem\s+gosta\s+de\s+voce\b/,
+    ];
+
+    function normalizeClientText(text) {
+      const withoutAccents = text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const tokens = withoutAccents.split(/\s+/).filter(Boolean).map((raw) => {
+        const trimmed = raw.replace(/^[.,!?;:"'()[\]{}]+|[.,!?;:"'()[\]{}]+$/g, "");
+        if (/[a-z]/.test(trimmed)) {
+          const compact = trimmed.replace(/[.\-_/]+/g, "");
+          const translated = compact.split("").map((ch) => CLIENT_LEET_MAP[ch] ?? ch).join("");
+          return translated.replace(/([a-z])\1{2,}/g, "$1");
+        }
+        return trimmed;
+      });
+      return tokens
+        .join(" ")
+        .replace(/[^a-z0-9*\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/\b(?:[a-z]\s+){2,}[a-z]\b/g, (m) => m.replace(/\s+/g, ""));
+    }
+
+    function moderateClientMessage(text) {
+      const stripped = String(text || "").trim();
+      if (!stripped) {
+        return { allowed: false, feedback: "Digite uma mensagem antes de enviar.", risk: false };
+      }
+      const norm = normalizeClientText(stripped);
+      const abuseHit = CLIENT_ABUSE_PATTERNS.some((re) => re.test(norm));
+      const riskHit = CLIENT_RISK_PATTERNS.some((re) => re.test(norm));
+      if (abuseHit) {
+        return {
+          allowed: false,
+          feedback: CLIENT_ABUSE_MSG,
+          risk: riskHit,
+          riskAlert: riskHit ? CLIENT_CVV_ALERT : null,
+        };
+      }
+      return {
+        allowed: true,
+        feedback: null,
+        risk: riskHit,
+        riskAlert: riskHit ? CLIENT_CVV_ALERT : null,
+      };
+    }
+
+    function bytesToB64(bytes) {
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+
+    function b64ToBytes(str) {
+      const binary = atob(str);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    }
+
+    async function prepareEcdhKeypair() {
+      state.ecdhPrivateKey = null;
+      state.e2eeSharedKey = null;
+      if (!window.crypto || !window.crypto.subtle) return null;
+      try {
+        const pair = await crypto.subtle.generateKey(
+          { name: "ECDH", namedCurve: "P-256" },
+          false,
+          ["deriveKey"]
+        );
+        state.ecdhPrivateKey = pair.privateKey;
+        const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+        return JSON.stringify(jwk);
+      } catch (_) {
+        state.ecdhPrivateKey = null;
+        return null;
+      }
+    }
+
+    async function deriveE2eeSharedKey(partnerJwkStr) {
+      if (!partnerJwkStr || !state.ecdhPrivateKey || !window.crypto?.subtle) return null;
+      try {
+        const partnerPub = await crypto.subtle.importKey(
+          "jwk",
+          JSON.parse(partnerJwkStr),
+          { name: "ECDH", namedCurve: "P-256" },
+          false,
+          []
+        );
+        return await crypto.subtle.deriveKey(
+          { name: "ECDH", public: partnerPub },
+          state.ecdhPrivateKey,
+          { name: "AES-GCM", length: 256 },
+          false,
+          ["encrypt", "decrypt"]
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function e2eeEncrypt(sharedKey, plaintext) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const encoded = new TextEncoder().encode(plaintext);
+      const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, sharedKey, encoded);
+      return `e2ee:${bytesToB64(iv)}.${bytesToB64(new Uint8Array(encrypted))}`;
+    }
+
+    async function e2eeDecrypt(sharedKey, token) {
+      if (!token.startsWith("e2ee:") || !token.includes(".")) return token;
+      const [ivB64, cipherB64] = token.slice(5).split(".", 2);
+      const iv = b64ToBytes(ivB64);
+      const ciphertext = b64ToBytes(cipherB64);
+      const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, sharedKey, ciphertext);
+      return new TextDecoder().decode(decrypted);
+    }
 
     function selectTopic(topic) {
       state.topic = topic;
@@ -823,8 +1055,30 @@
       document.getElementById("help-modal").classList.add("hidden");
     }
 
+    function openReportModal() {
+      const confirmBtn = document.getElementById("confirm-report-btn");
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = "Confirmar e Encerrar Agora";
+      selectReportReason("desrespeito");
+      document.getElementById("report-modal").classList.remove("hidden");
+      confirmBtn.focus();
+    }
+
+    function closeReportModal() {
+      document.getElementById("report-modal").classList.add("hidden");
+    }
+
+    function selectReportReason(reason) {
+      for (const chip of document.querySelectorAll("#report-reason-chips .topic-chip")) {
+        chip.setAttribute("aria-pressed", chip.dataset.reason === reason ? "true" : "false");
+      }
+    }
+
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeHelpModal();
+      if (event.key === "Escape") {
+        closeHelpModal();
+        closeReportModal();
+      }
     });
 
     function toggleListenerGuide(forceExpanded) {
@@ -960,10 +1214,11 @@
     }
 
     async function joinNetwork(role) {
+      const publicKey = await prepareEcdhKeypair();
       const res = await fetch("/api/join", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role, topic: state.topic }),
+        body: JSON.stringify({ role, topic: state.topic, public_key: publicKey }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -976,7 +1231,13 @@
       state.lastMessageId = 0;
 
       if (data.status === "paired") {
-        enterChat(data.session_id, data.partner_alias, data.cipher_backend, data.topic_label);
+        await enterChat(
+          data.session_id,
+          data.partner_alias,
+          data.cipher_backend,
+          data.topic_label,
+          data.e2ee ? data.partner_public_key : null
+        );
       } else {
         document.getElementById("queue-alias").textContent = state.alias;
         document.getElementById("queue-info").textContent =
@@ -993,7 +1254,13 @@
         const res = await fetch(`/api/status?user_id=${encodeURIComponent(state.userId)}`);
         const data = await res.json();
         if (data.status === "paired") {
-          enterChat(data.session_id, data.partner_alias, data.cipher_backend, data.topic_label);
+          await enterChat(
+            data.session_id,
+            data.partner_alias,
+            data.cipher_backend,
+            data.topic_label,
+            data.e2ee ? data.partner_public_key : null
+          );
         } else if (data.status === "waiting") {
           document.getElementById("queue-info").textContent =
             `Posição na fila: ${data.queue_position} • Tema: ${data.topic_label || "Desabafo Geral"} (Estudantes: ${data.waiting_students} | Ouvintes: ${data.waiting_listeners})`;
@@ -1013,17 +1280,23 @@
       resetToHome();
     }
 
-    function enterChat(sessionId, partnerAlias, cipherBackend, topicLabelText) {
+    async function enterChat(sessionId, partnerAlias, cipherBackend, topicLabelText, partnerPublicKey) {
       stopPolling();
       state.sessionId = sessionId;
       state.partnerAlias = partnerAlias;
       state.lastMessageId = 0;
+      state.e2eeSharedKey = partnerPublicKey
+        ? await deriveE2eeSharedKey(partnerPublicKey)
+        : null;
 
       document.getElementById("chat-self-badge").textContent = `Você: ${state.alias}`;
       document.getElementById("chat-partner-badge").textContent = `Par: ${partnerAlias}`;
       document.getElementById("chat-topic-badge").textContent = `Tema: ${topicLabelText || "Desabafo Geral"}`;
-      document.getElementById("chat-crypto-badge").textContent = `Cifra: ${cipherBackend || "ativa"}`;
+      document.getElementById("chat-crypto-badge").textContent = state.e2eeSharedKey
+        ? "E2EE: ECDH P-256 + AES-GCM"
+        : `Cifra: ${cipherBackend || "ativa"}`;
       document.getElementById("chat-box").innerHTML = "";
+      document.getElementById("typing-indicator").textContent = "";
       document.getElementById("risk-banner").classList.add("hidden");
       document.getElementById("abuse-banner").classList.add("hidden");
       document.getElementById("listener-guide").classList.toggle("hidden", state.role !== "ouvinte");
@@ -1035,7 +1308,7 @@
       document.getElementById("msg-input").focus();
 
       fetchMessages();
-      state.pollTimer = setInterval(fetchMessages, 1200);
+      state.pollTimer = setInterval(fetchMessages, 1000);
     }
 
     function appendMessage(msg) {
@@ -1082,22 +1355,50 @@
       banner.classList.remove("hidden");
     }
 
+    function notifyTyping() {
+      if (!state.sessionId || !state.userId) return;
+      const now = Date.now();
+      if (now - state.lastTypingSentAt < 2000) return;
+      state.lastTypingSentAt = now;
+      fetch("/api/typing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          user_id: state.userId,
+          typing: true,
+        }),
+      }).catch(() => {});
+    }
+
     async function fetchMessages() {
       if (!state.sessionId || !state.userId) return;
       const url = `/api/messages?session_id=${encodeURIComponent(state.sessionId)}&user_id=${encodeURIComponent(state.userId)}&after_id=${state.lastMessageId}`;
       const res = await fetch(url);
       const data = await res.json();
       if (!data.active) {
-        finishEndedScreen("A sessão foi encerrada pelo outro participante e todo o histórico foi apagado.");
+        finishEndedScreen("A sessão foi encerrada (ou expirou por inatividade) e todo o histórico foi apagado.");
         return;
       }
+      document.getElementById("typing-indicator").textContent = data.partner_typing
+        ? `${state.partnerAlias || "Seu par"} está digitando...`
+        : "";
       if (data.risk_alert_message) {
         showRiskAlert(data.risk_alert_message);
       }
       for (const msg of data.messages) {
         if (msg.id > state.lastMessageId) {
           state.lastMessageId = msg.id;
-          appendMessage(msg);
+          let displayMsg = msg;
+          if (msg.e2ee && state.e2eeSharedKey) {
+            try {
+              const clearText = await e2eeDecrypt(state.e2eeSharedKey, msg.content);
+              displayMsg = { ...msg, content: clearText };
+            } catch (_) {
+              displayMsg = { ...msg, content: "[Mensagem cifrada E2EE]" };
+            }
+          }
+          appendMessage(displayMsg);
         }
       }
     }
@@ -1111,16 +1412,45 @@
       const abuseBanner = document.getElementById("abuse-banner");
       abuseBanner.classList.add("hidden");
 
-      const res = await fetch("/api/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const usingE2EE = Boolean(state.e2eeSharedKey);
+      let payloadBody;
+      let localPlaintext = text.trim();
+
+      if (usingE2EE) {
+        const localCheck = moderateClientMessage(text);
+        if (!localCheck.allowed) {
+          abuseBanner.textContent = localCheck.feedback;
+          abuseBanner.classList.remove("hidden");
+          if (localCheck.riskAlert) showRiskAlert(localCheck.riskAlert);
+          return;
+        }
+        const sealed = await e2eeEncrypt(state.e2eeSharedKey, localPlaintext);
+        payloadBody = {
+          session_id: state.sessionId,
+          sender_id: state.userId,
+          text: sealed,
+          e2ee: true,
+          risk_alert: localCheck.risk,
+        };
+      } else {
+        payloadBody = {
           session_id: state.sessionId,
           sender_id: state.userId,
           text,
-        }),
+        };
+      }
+
+      const res = await fetch("/api/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadBody),
       });
       const data = await res.json();
+      if (res.status === 429 || res.status === 400) {
+        abuseBanner.textContent = data.error || "Aguarde alguns segundos antes de enviar novamente.";
+        abuseBanner.classList.remove("hidden");
+        return;
+      }
       if (!res.ok) {
         finishEndedScreen(data.error || "Sessão encerrada.");
         return;
@@ -1133,10 +1463,46 @@
       }
 
       input.value = "";
+      state.lastTypingSentAt = 0;
       if (data.risk_alert_message) showRiskAlert(data.risk_alert_message);
       if (data.message && data.message.id > state.lastMessageId) {
         state.lastMessageId = data.message.id;
-        appendMessage(data.message);
+        const msgToShow = usingE2EE
+          ? { ...data.message, content: localPlaintext }
+          : data.message;
+        appendMessage(msgToShow);
+      }
+    }
+
+    function reportSession() {
+      openReportModal();
+    }
+
+    async function confirmReportSession() {
+      const confirmBtn = document.getElementById("confirm-report-btn");
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Encerrando com segurança...";
+      stopPolling();
+      closeReportModal();
+      if (!state.sessionId || !state.userId) {
+        resetToHome();
+        return;
+      }
+      const res = await fetch("/api/report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          user_id: state.userId,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        finishEndedScreen(
+          `Sessão encerrada por segurança (${data.purged_messages} mensagem(ns) apagada(s) definitivamente) e alerta anônimo registrado sem expor identidades ou conteúdo.`
+        );
+      } else {
+        finishEndedScreen("Sessão encerrada com segurança.");
       }
     }
 
@@ -1171,7 +1537,11 @@
 
     function finishEndedScreen(summaryText) {
       stopPolling();
+      closeReportModal();
       state.sessionId = null;
+      state.ecdhPrivateKey = null;
+      state.e2eeSharedKey = null;
+      document.getElementById("typing-indicator").textContent = "";
       document.getElementById("ended-summary").textContent = summaryText;
       document.getElementById("feedback-controls").classList.remove("hidden");
       document.getElementById("feedback-thanks").classList.add("hidden");
@@ -1201,15 +1571,28 @@
 
     function resetToHome() {
       stopPolling();
+      closeReportModal();
       state.userId = null;
       state.alias = null;
       state.role = null;
       state.sessionId = null;
       state.partnerAlias = null;
       state.lastMessageId = 0;
+      state.ecdhPrivateKey = null;
+      state.e2eeSharedKey = null;
+      state.lastTypingSentAt = 0;
       showScreen("screen-home");
       loadHealth();
     }
+
+    window.addEventListener("pagehide", () => {
+      if (state.userId && !state.sessionId && navigator.sendBeacon) {
+        const blob = new Blob([JSON.stringify({ user_id: state.userId })], {
+          type: "application/json",
+        });
+        navigator.sendBeacon("/api/leave", blob);
+      }
+    });
 
     loadHealth();
     setInterval(() => {

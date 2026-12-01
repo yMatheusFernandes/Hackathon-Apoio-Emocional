@@ -4,15 +4,17 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from apoio_emocional.crypto import SessionCipher
 from apoio_emocional.identity import UserRole, generate_anonymous_participant
 from apoio_emocional.moderation import CVV_PHONE, CVV_URL
-from apoio_emocional.queue_manager import SupportNetworkManager
-from apoio_emocional.storage import EphemeralStorage
+from apoio_emocional.queue_manager import RateLimitError, SupportNetworkManager
+from apoio_emocional.storage import E2EE_CIPHER_BACKEND, EphemeralStorage
 from apoio_emocional.web_server import create_server
 
 
@@ -128,7 +130,8 @@ class TestCryptoAndStorage(unittest.TestCase):
                 row[1]
                 for row in conn.execute("PRAGMA table_info(session_summaries)").fetchall()
             }
-            self.assertIn("topic", summary_cols)
+            self.assertTrue({"topic", "ended_reason"}.issubset(summary_cols))
+            self.assertIn("rate_limits", tables)
         finally:
             conn.close()
 
@@ -191,6 +194,74 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
         finally:
             manager.storage.close()
 
+    def test_e2ee_rate_limit_ttl_expiration_and_report(self) -> None:
+        storage = EphemeralStorage(":memory:")
+        manager = SupportNetworkManager(
+            storage=storage,
+            inactivity_timeout_seconds=0.05,
+            rate_limit_max_messages=2,
+            rate_limit_window_seconds=10.0,
+        )
+        try:
+            pk_student = '{"kty":"EC","crv":"P-256","x":"student-public-key-x","y":"student-public-key-y"}'
+            pk_listener = '{"kty":"EC","crv":"P-256","x":"listener-public-key-x","y":"listener-public-key-y"}'
+
+            s_join = manager.join(UserRole.ESTUDANTE, topic="estudos", public_key=pk_student)
+            l_join = manager.join(UserRole.OUVINTE, public_key=pk_listener)
+            assert l_join.session is not None
+            session_id = l_join.session.session_id
+            self.assertEqual(l_join.session.cipher_backend, E2EE_CIPHER_BACKEND)
+
+            status_student = manager.get_status(s_join.participant.user_id)
+            self.assertTrue(status_student["e2ee"])
+            self.assertEqual(status_student["partner_public_key"], pk_listener)
+
+            # Digitação efêmera
+            manager.set_typing(session_id, s_join.participant.user_id, is_typing=True)
+            self.assertTrue(manager.is_partner_typing(session_id, l_join.participant.user_id))
+
+            # Envio E2EE opaco (servidor não possui chave e não altera o token)
+            res1 = manager.send_message(
+                session_id,
+                s_join.participant.user_id,
+                "e2ee:iv1.ciphertext1",
+                e2ee=True,
+                risk_alert=True,
+            )
+            self.assertTrue(res1.moderation.allowed)
+            self.assertTrue(res1.moderation.risk_detected)
+            fetched = manager.fetch_messages(session_id, l_join.participant.user_id)
+            self.assertEqual(len(fetched), 1)
+            self.assertTrue(fetched[0].e2ee)
+            self.assertEqual(fetched[0].content, "e2ee:iv1.ciphertext1")
+
+            # Rate limit: 2ª mensagem passa, 3ª dispara RateLimitError
+            manager.send_message(session_id, s_join.participant.user_id, "e2ee:iv2.ct2", e2ee=True)
+            with self.assertRaises(RateLimitError):
+                manager.send_message(session_id, s_join.participant.user_id, "e2ee:iv3.ct3", e2ee=True)
+
+            # Denúncia e encerramento imediato
+            reported = manager.report_and_end_session(session_id, l_join.participant.user_id)
+            self.assertEqual(reported.remaining_messages, 0)
+            assert reported.summary is not None
+            self.assertEqual(reported.summary.ended_reason, "reported")
+
+            # Expiração automática por inatividade (TTL)
+            s2 = manager.join(UserRole.ESTUDANTE)
+            l2 = manager.join(UserRole.OUVINTE)
+            assert l2.session is not None
+            sid2 = l2.session.session_id
+            manager.send_message(sid2, s2.participant.user_id, "Mensagem antes de abandonar")
+            time.sleep(0.08)
+            expired = manager.cleanup_expired_sessions()
+            self.assertIn(sid2, expired)
+            expired_summary = storage.get_summary_for_session(sid2)
+            assert expired_summary is not None
+            self.assertEqual(expired_summary.ended_reason, "expired_inactivity")
+            self.assertEqual(storage.count_raw_messages(sid2), 0)
+        finally:
+            storage.close()
+
     def test_http_api_full_session(self) -> None:
         server, manager = create_server(host="127.0.0.1", port=0)
         port = server.server_address[1]
@@ -228,11 +299,22 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
             )
             self.assertTrue(sent["allowed"])
 
+            request_json(
+                "POST",
+                "/api/typing",
+                {
+                    "session_id": session_id,
+                    "user_id": student["user_id"],
+                    "typing": True,
+                },
+            )
+
             fetched = request_json(
                 "GET",
                 f"/api/messages?session_id={session_id}&user_id={listener['user_id']}&after_id=0",
             )
             self.assertTrue(fetched["active"])
+            self.assertTrue(fetched["partner_typing"])
             self.assertEqual(len(fetched["messages"]), 1)
             self.assertEqual(fetched["messages"][0]["content"], "Estou me sentindo sobrecarregado.")
 
@@ -258,6 +340,19 @@ class TestQueueAndEndToEndFlow(unittest.TestCase):
                 exported["sessions"][0]["summary_id"],
                 ended["summary"]["summary_id"],
             )
+
+            # Segunda sessão testando denúncia silenciosa (/api/report)
+            s2 = request_json("POST", "/api/join", {"role": "estudante"})
+            l2 = request_json("POST", "/api/join", {"role": "ouvinte"})
+            reported = request_json(
+                "POST",
+                "/api/report",
+                {"session_id": l2["session_id"], "user_id": s2["user_id"]},
+            )
+            self.assertTrue(reported["reported"])
+            self.assertEqual(reported["summary"]["ended_reason"], "reported")
+            stats_after = request_json("GET", "/api/stats")
+            self.assertEqual(stats_after["sessions"]["total_reports"], 1)
         finally:
             server.shutdown()
             server.server_close()

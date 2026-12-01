@@ -24,7 +24,10 @@ Projeto desenvolvido em **Python** atendendo integralmente aos requisitos obriga
 
 ### Diferenciais Implementados
 - **Sistema de Filas e Pareamento Automático** ([`apoio_emocional/queue_manager.py`](apoio_emocional/queue_manager.py)): filas FIFO separadas para Estudantes e Ouvintes com pareamento automático assim que ambos os papéis estão disponíveis, com tag de tema fixa opcional (`geral`, `estudos`, `ansiedade`, `familia`, `solidao`) sem texto livre.
-- **Criptografia em Repouso por Sessão** ([`apoio_emocional/crypto.py`](apoio_emocional/crypto.py)): usa `cryptography.fernet.Fernet` quando instalada ou *fallback* autenticado nativo (`HMAC-SHA256` + fluxo derivado de `SHA-256`) localmente e `Web Crypto AES-256-GCM` na Cloudflare, com chave efêmera destruída no encerramento.
+- **Criptografia em Repouso e Ponta a Ponta (E2EE)**:
+  - No navegador (`https://` ou `localhost`), os participantes trocam chaves efêmeras **ECDH P-256** e derivam localmente uma chave compartilhada **AES-256-GCM** (`e2ee-ecdh-p256-aes-gcm`) — o servidor e o banco nunca têm acesso à chave nem ao texto das mensagens.
+  - Em clientes CLI/API sem chave pública, faz *fallback* transparente para cifra efêmera por sessão (`cryptography.fernet.Fernet` ou `HMAC-SHA256` stdlib localmente, `Web Crypto AES-256-GCM` na Cloudflare), destruída no encerramento.
+- **Resiliência, Segurança e Presença**: expiração automática de sessões abandonadas por inatividade (TTL de 30 min), *rate limiting* anti-spam (`429 Too Many Requests`), indicador *"está digitando..."*, limpeza de fila via `sendBeacon` ao fechar a aba e botão **Sair e Denunciar** com contagem anônima sem expor conteúdo.
 - **Acolhimento Imediato e Apoio ao Ouvinte** ([`apoio_emocional/static/index.html`](apoio_emocional/static/index.html)): exercício de respiração guiada (4-4-6) na tela de espera, guia rápido de escuta empática para o ouvinte e botão **Ajuda Imediata (188)** com contatos do CVV, SAMU, CAPS e assistência estudantil do IFPI.
 - **Painel Visual de Métricas Anônimas & Avaliação Pós-Atendimento**: pergunta *"Esta conversa ajudou?"* sem vínculo com usuário, sessão ou mensagens, além de painel agregado por tema, duração média e alertas acionados.
 
@@ -88,7 +91,7 @@ O projeto inclui suporte nativo para deploy serverless na Cloudflare utilizando 
 - [`wrangler.toml`](wrangler.toml) — configuração do Cloudflare Pages (`pages_build_output_dir`) e binding `DB` (D1)
 - [`functions/api/[[path]].js`](functions/api/[[path]].js) — roteador Pages Functions para `/api/*`
 - [`cloudflare/worker.js`](cloudflare/worker.js) — API HTTP compatível com o frontend (`Web Crypto AES-256-GCM`, fila no D1, moderação e gravação do resumo anônimo em `session_summaries` ao encerrar)
-- [`cloudflare/migrations/0001_init.sql`](cloudflare/migrations/0001_init.sql) e [`0002_session_topics.sql`](cloudflare/migrations/0002_session_topics.sql) — schema e evolução do D1
+- [`cloudflare/migrations/0001_init.sql`](cloudflare/migrations/0001_init.sql), [`0002_session_topics.sql`](cloudflare/migrations/0002_session_topics.sql) e [`0003_advanced_security.sql`](cloudflare/migrations/0003_advanced_security.sql) — schema e evolução do D1
 
 ### Passo a passo do Deploy
 

@@ -24,13 +24,16 @@ from .crypto import SessionCipher
 from .identity import AnonymousParticipant, SESSION_TOPICS, UserRole, normalize_topic, topic_label
 
 
+E2EE_CIPHER_BACKEND = "e2ee-ecdh-p256-aes-gcm"
+
+
 def _iso_utc(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 @dataclass(frozen=True)
 class StoredMessage:
-    """Mensagem decifrada retornada para uma sessão ativa."""
+    """Mensagem retornada para uma sessão ativa (decifrada ou E2EE opaca)."""
 
     message_id: int
     session_id: str
@@ -40,6 +43,7 @@ class StoredMessage:
     content: str
     risk_alert: bool
     created_at: float
+    e2ee: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,9 @@ class SessionRecord:
     created_at: float
     cipher_backend: str
     topic: str = "geral"
+    student_public_key: str | None = None
+    listener_public_key: str | None = None
+    last_activity_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -69,6 +76,7 @@ class SessionSummary:
     risk_alert_triggered: bool
     cipher_backend: str
     topic: str = "geral"
+    ended_reason: str = "normal"
 
     def to_dict(self) -> dict[str, Any]:
         """Serializa o resumo anônimo para dicionário compatível com JSON."""
@@ -85,6 +93,7 @@ class SessionSummary:
             "cipher_backend": self.cipher_backend,
             "topic": self.topic,
             "topic_label": topic_label(self.topic),
+            "ended_reason": self.ended_reason,
         }
 
 
@@ -130,7 +139,10 @@ class EphemeralStorage:
                     listener_alias TEXT NOT NULL,
                     created_at REAL NOT NULL,
                     cipher_backend TEXT NOT NULL,
-                    topic TEXT NOT NULL DEFAULT 'geral'
+                    topic TEXT NOT NULL DEFAULT 'geral',
+                    student_public_key TEXT,
+                    listener_public_key TEXT,
+                    last_activity_at REAL NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS messages (
@@ -141,11 +153,16 @@ class EphemeralStorage:
                     sender_role TEXT NOT NULL,
                     ciphertext TEXT NOT NULL,
                     risk_alert INTEGER NOT NULL DEFAULT 0,
+                    e2ee INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL
                 );
                 """
             )
             self._ensure_column(self._conn, "sessions", "topic", "TEXT NOT NULL DEFAULT 'geral'")
+            self._ensure_column(self._conn, "sessions", "student_public_key", "TEXT")
+            self._ensure_column(self._conn, "sessions", "listener_public_key", "TEXT")
+            self._ensure_column(self._conn, "sessions", "last_activity_at", "REAL NOT NULL DEFAULT 0")
+            self._ensure_column(self._conn, "messages", "e2ee", "INTEGER NOT NULL DEFAULT 0")
             self._conn.commit()
 
             self._archive_conn.executescript(
@@ -160,7 +177,8 @@ class EphemeralStorage:
                     purged_messages INTEGER NOT NULL,
                     risk_alert_triggered INTEGER NOT NULL DEFAULT 0,
                     cipher_backend TEXT NOT NULL,
-                    topic TEXT NOT NULL DEFAULT 'geral'
+                    topic TEXT NOT NULL DEFAULT 'geral',
+                    ended_reason TEXT NOT NULL DEFAULT 'normal'
                 );
 
                 CREATE TABLE IF NOT EXISTS anonymous_feedback (
@@ -175,6 +193,12 @@ class EphemeralStorage:
                 "session_summaries",
                 "topic",
                 "TEXT NOT NULL DEFAULT 'geral'",
+            )
+            self._ensure_column(
+                self._archive_conn,
+                "session_summaries",
+                "ended_reason",
+                "TEXT NOT NULL DEFAULT 'normal'",
             )
             self._archive_conn.commit()
 
@@ -195,19 +219,25 @@ class EphemeralStorage:
         student: AnonymousParticipant,
         listener: AnonymousParticipant,
         topic: str = "geral",
+        student_public_key: str | None = None,
+        listener_public_key: str | None = None,
     ) -> SessionRecord:
-        """Cria uma sessão ativa e gera sua chave criptográfica efêmera."""
+        """Cria uma sessão ativa com E2EE (ECDH) ou cifra efêmera no servidor."""
         created_at = time.time()
         safe_topic = normalize_topic(topic)
-        cipher = SessionCipher()
+        use_e2ee = bool(student_public_key and listener_public_key)
+        cipher: SessionCipher | None = None if use_e2ee else SessionCipher()
+        backend_name = E2EE_CIPHER_BACKEND if use_e2ee else cipher.backend_name  # type: ignore[union-attr]
         with self._lock:
-            self._ciphers[session_id] = cipher
+            if cipher is not None:
+                self._ciphers[session_id] = cipher
             self._conn.execute(
                 """
                 INSERT INTO sessions (
                     session_id, student_id, student_alias,
-                    listener_id, listener_alias, created_at, cipher_backend, topic
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    listener_id, listener_alias, created_at, cipher_backend,
+                    topic, student_public_key, listener_public_key, last_activity_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -216,8 +246,11 @@ class EphemeralStorage:
                     listener.user_id,
                     listener.alias,
                     created_at,
-                    cipher.backend_name,
+                    backend_name,
                     safe_topic,
+                    student_public_key,
+                    listener_public_key,
+                    created_at,
                 ),
             )
             self._conn.commit()
@@ -228,8 +261,11 @@ class EphemeralStorage:
             listener_id=listener.user_id,
             listener_alias=listener.alias,
             created_at=created_at,
-            cipher_backend=cipher.backend_name,
+            cipher_backend=backend_name,
             topic=safe_topic,
+            student_public_key=student_public_key,
+            listener_public_key=listener_public_key,
+            last_activity_at=created_at,
         )
 
     def get_session(self, session_id: str) -> SessionRecord | None:
@@ -241,6 +277,7 @@ class EphemeralStorage:
             ).fetchone()
             if row is None:
                 return None
+            keys = set(row.keys())
             return SessionRecord(
                 session_id=row["session_id"],
                 student_id=row["student_id"],
@@ -249,8 +286,20 @@ class EphemeralStorage:
                 listener_alias=row["listener_alias"],
                 created_at=row["created_at"],
                 cipher_backend=row["cipher_backend"],
-                topic=normalize_topic(row["topic"]) if "topic" in row.keys() else "geral",
+                topic=normalize_topic(row["topic"]) if "topic" in keys else "geral",
+                student_public_key=row["student_public_key"] if "student_public_key" in keys else None,
+                listener_public_key=row["listener_public_key"] if "listener_public_key" in keys else None,
+                last_activity_at=float(row["last_activity_at"]) if "last_activity_at" in keys else row["created_at"],
             )
+
+    def touch_session(self, session_id: str) -> None:
+        """Atualiza o timestamp de atividade da sessão para controle de expiração."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET last_activity_at = ? WHERE session_id = ?",
+                (time.time(), session_id),
+            )
+            self._conn.commit()
 
     def save_message(
         self,
@@ -258,20 +307,29 @@ class EphemeralStorage:
         sender: AnonymousParticipant,
         plaintext: str,
         risk_alert: bool = False,
+        e2ee: bool = False,
     ) -> StoredMessage:
-        """Cifra e armazena temporariamente uma mensagem da sessão ativa."""
+        """Armazena temporariamente uma mensagem cifrada (E2EE do cliente ou cifra do servidor)."""
         with self._lock:
-            cipher = self._ciphers.get(session_id)
-            if cipher is None:
+            session = self.get_session(session_id)
+            if session is None:
                 raise KeyError("Sessão inexistente ou já encerrada.")
-            ciphertext = cipher.encrypt(plaintext)
+            if e2ee:
+                if session.cipher_backend != E2EE_CIPHER_BACKEND:
+                    raise ValueError("Esta sessão não está configurada para E2EE.")
+                ciphertext = plaintext
+            else:
+                cipher = self._ciphers.get(session_id)
+                if cipher is None:
+                    raise KeyError("Sessão inexistente ou já encerrada.")
+                ciphertext = cipher.encrypt(plaintext)
             created_at = time.time()
             cursor = self._conn.execute(
                 """
                 INSERT INTO messages (
                     session_id, sender_id, sender_alias, sender_role,
-                    ciphertext, risk_alert, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ciphertext, risk_alert, e2ee, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -280,8 +338,13 @@ class EphemeralStorage:
                     sender.role.value,
                     ciphertext,
                     1 if risk_alert else 0,
+                    1 if e2ee else 0,
                     created_at,
                 ),
+            )
+            self._conn.execute(
+                "UPDATE sessions SET last_activity_at = ? WHERE session_id = ?",
+                (created_at, session_id),
             )
             self._conn.commit()
             message_id = int(cursor.lastrowid)
@@ -294,18 +357,22 @@ class EphemeralStorage:
             content=plaintext,
             risk_alert=risk_alert,
             created_at=created_at,
+            e2ee=e2ee,
         )
 
     def get_messages(self, session_id: str, after_id: int = 0) -> list[StoredMessage]:
-        """Recupera e decifra mensagens de uma sessão ativa."""
+        """Recupera mensagens de uma sessão ativa (decifra apenas quando não é E2EE)."""
         with self._lock:
+            session = self.get_session(session_id)
+            if session is None:
+                return []
             cipher = self._ciphers.get(session_id)
-            if cipher is None:
+            if session.cipher_backend != E2EE_CIPHER_BACKEND and cipher is None:
                 return []
             rows = self._conn.execute(
                 """
                 SELECT id, session_id, sender_id, sender_alias, sender_role,
-                       ciphertext, risk_alert, created_at
+                       ciphertext, risk_alert, e2ee, created_at
                 FROM messages
                 WHERE session_id = ? AND id > ?
                 ORDER BY id ASC
@@ -314,7 +381,12 @@ class EphemeralStorage:
             ).fetchall()
             result: list[StoredMessage] = []
             for row in rows:
-                plaintext = cipher.decrypt(row["ciphertext"])
+                is_e2ee = bool(row["e2ee"])
+                if is_e2ee:
+                    content = str(row["ciphertext"])
+                else:
+                    assert cipher is not None
+                    content = cipher.decrypt(row["ciphertext"])
                 result.append(
                     StoredMessage(
                         message_id=row["id"],
@@ -322,9 +394,10 @@ class EphemeralStorage:
                         sender_id=row["sender_id"],
                         sender_alias=row["sender_alias"],
                         sender_role=UserRole(row["sender_role"]),
-                        content=plaintext,
+                        content=content,
                         risk_alert=bool(row["risk_alert"]),
                         created_at=row["created_at"],
+                        e2ee=is_e2ee,
                     )
                 )
             return result
@@ -349,8 +422,9 @@ class EphemeralStorage:
         tmp_target.replace(target)
         return target
 
-    def end_session(self, session_id: str) -> int:
+    def end_session(self, session_id: str, reason: str = "normal") -> int:
         """Apaga o histórico da conversa, destrói a chave e grava resumo anônimo."""
+        safe_reason = reason if reason in ("normal", "reported", "expired_inactivity") else "normal"
         with self._lock:
             session_row = self._conn.execute(
                 "SELECT created_at, cipher_backend, topic FROM sessions WHERE session_id = ?",
@@ -403,13 +477,15 @@ class EphemeralStorage:
                     risk_alert_triggered=had_risk,
                     cipher_backend=str(session_row["cipher_backend"]),
                     topic=session_topic,
+                    ended_reason=safe_reason,
                 )
                 self._archive_conn.execute(
                     """
                     INSERT OR REPLACE INTO session_summaries (
                         summary_id, started_at, ended_at, duration_seconds,
-                        message_count, purged_messages, risk_alert_triggered, cipher_backend, topic
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        message_count, purged_messages, risk_alert_triggered,
+                        cipher_backend, topic, ended_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         summary.summary_id,
@@ -421,6 +497,7 @@ class EphemeralStorage:
                         1 if summary.risk_alert_triggered else 0,
                         summary.cipher_backend,
                         summary.topic,
+                        summary.ended_reason,
                     ),
                 )
                 self._archive_conn.commit()
@@ -428,6 +505,22 @@ class EphemeralStorage:
                 self._write_json_snapshot(summary)
 
             return purged_count
+
+    def purge_expired_sessions(self, inactivity_seconds: float = 1800.0) -> list[str]:
+        """Encerra e limpa sessões abandonadas sem atividade dentro do limite."""
+        cutoff = time.time() - max(0.01, float(inactivity_seconds))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT session_id FROM sessions
+                WHERE (CASE WHEN last_activity_at > 0 THEN last_activity_at ELSE created_at END) < ?
+                """,
+                (cutoff,),
+            ).fetchall()
+            expired_ids = [str(row["session_id"]) for row in rows]
+            for sid in expired_ids:
+                self.end_session(sid, reason="expired_inactivity")
+            return expired_ids
 
     def get_summary_for_session(self, session_id: str) -> SessionSummary | None:
         """Retorna o resumo anônimo gravado para um session_id encerrado."""
@@ -443,6 +536,7 @@ class EphemeralStorage:
 
     @staticmethod
     def _row_to_summary(row: sqlite3.Row) -> SessionSummary:
+        keys = set(row.keys())
         return SessionSummary(
             summary_id=str(row["summary_id"]),
             started_at=float(row["started_at"]),
@@ -452,7 +546,8 @@ class EphemeralStorage:
             purged_messages=int(row["purged_messages"]),
             risk_alert_triggered=bool(row["risk_alert_triggered"]),
             cipher_backend=str(row["cipher_backend"]),
-            topic=normalize_topic(row["topic"]) if "topic" in row.keys() else "geral",
+            topic=normalize_topic(row["topic"]) if "topic" in keys else "geral",
+            ended_reason=str(row["ended_reason"]) if "ended_reason" in keys else "normal",
         )
 
     def get_session_summaries(self, limit: int = 100) -> list[SessionSummary]:
@@ -479,6 +574,8 @@ class EphemeralStorage:
                     COALESCE(SUM(message_count), 0) AS total_messages_exchanged,
                     COALESCE(SUM(purged_messages), 0) AS total_messages_purged,
                     COALESCE(SUM(risk_alert_triggered), 0) AS total_risk_alerts,
+                    COALESCE(SUM(CASE WHEN ended_reason = 'reported' THEN 1 ELSE 0 END), 0) AS total_reports,
+                    COALESCE(SUM(CASE WHEN ended_reason = 'expired_inactivity' THEN 1 ELSE 0 END), 0) AS total_expired,
                     COALESCE(AVG(duration_seconds), 0.0) AS avg_duration_seconds
                 FROM session_summaries
                 """
@@ -501,6 +598,8 @@ class EphemeralStorage:
                 "total_messages_exchanged": int(row["total_messages_exchanged"]) if row else 0,
                 "total_messages_purged": int(row["total_messages_purged"]) if row else 0,
                 "total_risk_alerts": int(row["total_risk_alerts"]) if row else 0,
+                "total_reports": int(row["total_reports"]) if row else 0,
+                "total_expired": int(row["total_expired"]) if row else 0,
                 "avg_duration_seconds": round(float(row["avg_duration_seconds"]), 2) if row else 0.0,
                 "topics_breakdown": [
                     {"topic": key, "label": topic_label(key), "count": topic_counts.get(key, 0)}
