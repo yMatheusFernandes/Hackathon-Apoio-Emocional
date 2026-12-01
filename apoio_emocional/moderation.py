@@ -77,18 +77,24 @@ _ABUSE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(pattern)
     for pattern in (
         # Palavrões explícitos e variações mascaradas (com * ou abreviações)
-        r"\bcaralh[oa]s?\b",
-        r"\bc\*ralh[oa]s?\b",
-        r"\bkrl\b",
+        r"\b[ck]aralh[oa]s?\b",
+        r"\bc\*+r[a\*]*lh[oa\*]*s?(?![a-z0-9])",
+        r"\bkrl+\b",
+        r"\bcrl+\b",
+        r"\b[ck]arai\b",
+        r"\bcacete+s?\b",
+        r"\bkct\b",
         r"\bpor+a+s?\b",
         r"\bp\*r+a+s?\b",
+        r"\bprr+\b",
         r"\bmerda+s?\b",
-        r"\bm\*rda+s?\b",
+        r"\bm\*+rd[a\*]+s?(?![a-z0-9])",
+        r"\bmrd\b",
         r"\bbosta+s?\b",
         r"\bb\*sta+s?\b",
-        r"\bfoda(?:\s*se)?\b",
+        r"\bfoda+(?:\s*se)?\b",
         r"\bfodase\b",
-        r"\bf\*d[ae](?:\s*se)?\b",
+        r"\bf\*+d[ae\*]+(?:\s*se)?(?![a-z0-9])",
         r"\bf[ou]d[ae]r\b",
         r"\bf[ou]did[oa]s?\b",
         r"\bvsf\b",
@@ -99,19 +105,31 @@ _ABUSE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\bpnc\b",
         r"\bfilh[oa]\s+da\s+puta\b",
         r"\bfdps?\b",
-        r"\bputa+s?\b",
-        r"\bp\*ta+s?\b",
+        r"\bput[oa]+s?\b",
+        r"\bputinha+s?\b",
+        r"\bp\*+t[ao\*]+s?(?![a-z0-9])",
         r"\bputaria\b",
+        r"\bquenga+s?\b",
+        r"\brapariga+s?\b",
         r"\bb[ou]ceta+s?\b",
-        r"\bb\*ceta+s?\b",
+        r"\bb\*+cet[a\*]*s?(?![a-z0-9])",
+        r"\bbct\b",
+        r"\bppk\b",
+        r"\bxota+s?\b",
         r"\bxoxota+s?\b",
         r"\bxereca+s?\b",
         r"\bpiroca+s?\b",
         r"\bboquete+s?\b",
         r"\bpunheta+s?\b",
-        r"\b(?:no|pro|teu|seu|meu|o|esse|pau\s+no)\s+cu\b",
+        r"\bpunheteir[oa]s?\b",
+        r"\bcu+\b",
+        r"\bku+\b",
+        r"\bc\*+(?:u+\b|(?![a-z0-9]))",
+        r"\bpau\s+no\s+cu+\b",
         r"\bcuz[a]?o+\b",
-        r"\bcuzinho\b",
+        r"\bcuzinh[oa]s?\b",
+        r"\bchupa\s+(?:meu|minha|essa|um)\b",
+        r"\bvai\s+(?:se\s+f[ou]d[ae]r|tomar\s+no\s+cu+|pro\s+inferno|a\s+merda)\b",
         # Xingamentos e ofensas pessoais
         r"\bidi[o]+ta\w*\b",
         r"\bimbecil\w*\b",
@@ -185,8 +203,9 @@ class ModerationResult:
 
 
 def normalize_text(text: str) -> str:
-    """Normaliza texto removendo acentos, separadores de evasão e leetspeak."""
-    lowered = text.lower()
+    """Normaliza texto removendo acentos, invisíveis, separadores de evasão e leetspeak."""
+    without_zero_width = re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", text)
+    lowered = without_zero_width.lower()
     decomposed = unicodedata.normalize("NFD", lowered)
     without_accents = "".join(
         ch for ch in decomposed if unicodedata.category(ch) != "Mn"
