@@ -26,6 +26,7 @@ class TestModeration(unittest.TestCase):
             "Estou muito ansioso com as provas desta semana e precisava conversar.",
             "Sinto muita culpa e medo de decepcionar minha família na escola.",
             "Meu computador travou no meio do curso e fiquei desesperado.",
+            "Obrigado por me ouvir 💚 🫂 🤝 🌿",
         ):
             with self.subTest(text=text):
                 result = moderate_message(text)
@@ -54,6 +55,8 @@ class TestModeration(unittest.TestCase):
             "vtnc seu babaca",
             "que merda é essa, seu trouxa",
             "foda-se você é um arrombado",
+            "vai tomar 🖕",
+            "seu 💩 🤡",
         ):
             with self.subTest(text=text):
                 result = moderate_message(text)

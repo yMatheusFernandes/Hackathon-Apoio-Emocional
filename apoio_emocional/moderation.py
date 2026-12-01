@@ -168,6 +168,11 @@ _ABUSE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 )
 
 
+# Emojis explicitamente ofensivos/abusivos bloqueados e emojis críticos de risco.
+_ABUSE_EMOJIS: tuple[str, ...] = ("🖕", "💩", "🤡", "🤬", "🤮", "🍆")
+_RISK_EMOJIS: tuple[str, ...] = ("🔪", "🩸", "🔫", "⚰", "🪦")
+
+
 @dataclass(frozen=True)
 class ModerationResult:
     """Resultado da análise automatizada de uma mensagem."""
@@ -229,8 +234,12 @@ def moderate_message(text: str) -> ModerationResult:
 
     normalized = normalize_text(stripped)
 
-    abuse_hit = any(pattern.search(normalized) for pattern in _ABUSE_PATTERNS)
-    risk_hit = any(pattern.search(normalized) for pattern in _RISK_PATTERNS)
+    abuse_hit = any(emoji in stripped for emoji in _ABUSE_EMOJIS) or any(
+        pattern.search(normalized) for pattern in _ABUSE_PATTERNS
+    )
+    risk_hit = any(emoji in stripped for emoji in _RISK_EMOJIS) or any(
+        pattern.search(normalized) for pattern in _RISK_PATTERNS
+    )
 
     if abuse_hit:
         return ModerationResult(

@@ -300,6 +300,9 @@ function normalizeText(text) {
   );
 }
 
+const ABUSE_EMOJIS = ["🖕", "💩", "🤡", "🤬", "🤮", "🍆"];
+const RISK_EMOJIS = ["🔪", "🩸", "🔫", "⚰", "🪦"];
+
 function moderateMessage(text) {
   const stripped = String(text || "").trim();
   if (!stripped) {
@@ -313,8 +316,12 @@ function moderateMessage(text) {
   }
 
   const normalized = normalizeText(stripped);
-  const abuseHit = ABUSE_PATTERNS.some((pattern) => pattern.test(normalized));
-  const riskHit = RISK_PATTERNS.some((pattern) => pattern.test(normalized));
+  const abuseHit =
+    ABUSE_EMOJIS.some((emoji) => stripped.includes(emoji)) ||
+    ABUSE_PATTERNS.some((pattern) => pattern.test(normalized));
+  const riskHit =
+    RISK_EMOJIS.some((emoji) => stripped.includes(emoji)) ||
+    RISK_PATTERNS.some((pattern) => pattern.test(normalized));
 
   if (abuseHit) {
     return {

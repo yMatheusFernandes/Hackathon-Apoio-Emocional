@@ -171,6 +171,44 @@
       margin-bottom: 6px;
     }
 
+    .emote-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #f7faf8;
+    }
+
+    .emote-btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      border-radius: 8px;
+      min-width: 40px;
+      min-height: 36px;
+      padding: 4px 8px;
+      font-size: 1.15rem;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+
+    .emote-btn:hover {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      transform: translateY(-1px);
+    }
+
+    .btn-emote-toggle {
+      flex: 0 0 auto;
+      min-width: 44px !important;
+      padding: 0 10px;
+      font-size: 1.1rem;
+    }
+
     .session-bar {
       display: flex;
       flex-wrap: wrap;
@@ -351,7 +389,7 @@
         padding: 10px 12px;
       }
 
-      .chat-form button {
+      .chat-form button[type="submit"] {
         padding: 10px 14px;
         min-width: 78px;
       }
@@ -359,10 +397,14 @@
 
     @media (max-width: 360px) {
       .chat-form {
-        flex-direction: column;
+        flex-wrap: wrap;
       }
 
-      .chat-form button {
+      .chat-form input {
+        flex: 1 1 180px;
+      }
+
+      .chat-form button[type="submit"] {
         width: 100%;
       }
     }
@@ -764,7 +806,26 @@
       <div id="chat-box" class="chat-box" aria-live="polite"></div>
       <div id="typing-indicator" class="typing-indicator" aria-live="polite"></div>
 
+      <div id="emote-bar" class="emote-bar hidden" role="group" aria-label="Emojis acolhedores">
+        <span style="font-size: 0.78rem; color: var(--muted); font-weight: 600; margin-right: 4px;">Acolhimento:</span>
+        <button type="button" class="emote-btn" title="Apoio" onclick="insertEmote('💚')">💚</button>
+        <button type="button" class="emote-btn" title="Abraço acolhedor" onclick="insertEmote('🫂')">🫂</button>
+        <button type="button" class="emote-btn" title="Estou com você" onclick="insertEmote('🤝')">🤝</button>
+        <button type="button" class="emote-btn" title="Calma e respiro" onclick="insertEmote('🌿')">🌿</button>
+        <button type="button" class="emote-btn" title="Tristeza / desabafo" onclick="insertEmote('😔')">😔</button>
+        <button type="button" class="emote-btn" title="Força / esperança" onclick="insertEmote('✨')">✨</button>
+      </div>
+
       <form class="chat-form" onsubmit="sendMessage(event)">
+        <button
+          type="button"
+          id="emote-toggle-btn"
+          class="btn btn-secondary btn-emote-toggle"
+          aria-expanded="false"
+          aria-controls="emote-bar"
+          title="Inserir emoji de acolhimento"
+          onclick="toggleEmoteBar()"
+        >💚</button>
         <input
           id="msg-input"
           type="text"
@@ -946,14 +1007,21 @@
         .replace(/\b(?:[a-z]\s+){2,}[a-z]\b/g, (m) => m.replace(/\s+/g, ""));
     }
 
+    const CLIENT_ABUSE_EMOJIS = ["🖕", "💩", "🤡", "🤬", "🤮", "🍆"];
+    const CLIENT_RISK_EMOJIS = ["🔪", "🩸", "🔫", "⚰", "🪦"];
+
     function moderateClientMessage(text) {
       const stripped = String(text || "").trim();
       if (!stripped) {
         return { allowed: false, feedback: "Digite uma mensagem antes de enviar.", risk: false };
       }
       const norm = normalizeClientText(stripped);
-      const abuseHit = CLIENT_ABUSE_PATTERNS.some((re) => re.test(norm));
-      const riskHit = CLIENT_RISK_PATTERNS.some((re) => re.test(norm));
+      const abuseHit =
+        CLIENT_ABUSE_EMOJIS.some((emoji) => stripped.includes(emoji)) ||
+        CLIENT_ABUSE_PATTERNS.some((re) => re.test(norm));
+      const riskHit =
+        CLIENT_RISK_EMOJIS.some((emoji) => stripped.includes(emoji)) ||
+        CLIENT_RISK_PATTERNS.some((re) => re.test(norm));
       if (abuseHit) {
         return {
           allowed: false,
@@ -1092,6 +1160,30 @@
       header.style.marginBottom = shouldHide ? "0" : "6px";
       btn.textContent = shouldHide ? "Mostrar" : "Ocultar";
       btn.setAttribute("aria-expanded", shouldHide ? "false" : "true");
+    }
+
+    function toggleEmoteBar(forceOpen) {
+      const bar = document.getElementById("emote-bar");
+      const btn = document.getElementById("emote-toggle-btn");
+      const shouldOpen = typeof forceOpen === "boolean"
+        ? forceOpen
+        : bar.classList.contains("hidden");
+      bar.classList.toggle("hidden", !shouldOpen);
+      btn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+    }
+
+    function insertEmote(emoji) {
+      const input = document.getElementById("msg-input");
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const prefix = start > 0 && !/\s$/.test(input.value.slice(0, start)) ? " " : "";
+      const insertText = `${prefix}${emoji} `;
+      input.value = input.value.slice(0, start) + insertText + input.value.slice(end);
+      const cursor = start + insertText.length;
+      input.focus();
+      input.setSelectionRange(cursor, cursor);
+      toggleEmoteBar(false);
+      notifyTyping();
     }
 
     async function toggleStatsPanel() {
@@ -1297,6 +1389,7 @@
         : `Cifra: ${cipherBackend || "ativa"}`;
       document.getElementById("chat-box").innerHTML = "";
       document.getElementById("typing-indicator").textContent = "";
+      toggleEmoteBar(false);
       document.getElementById("risk-banner").classList.add("hidden");
       document.getElementById("abuse-banner").classList.add("hidden");
       document.getElementById("listener-guide").classList.toggle("hidden", state.role !== "ouvinte");
