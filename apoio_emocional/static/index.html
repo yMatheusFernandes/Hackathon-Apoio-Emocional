@@ -144,6 +144,11 @@
       justify-content: center;
     }
 
+    .btn:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
     .btn-primary { background: var(--primary); color: #fff; }
     .btn-primary:hover { background: var(--primary-dark); }
     .btn-secondary { background: #e8eeea; color: var(--text); }
@@ -900,9 +905,10 @@
           placeholder="Escreva sua mensagem com respeito e empatia..."
           autocomplete="off"
           oninput="notifyTyping()"
+          onkeydown="handleInputKeydown(event)"
           onblur="stopTypingNotice()"
         />
-        <button class="btn btn-primary" type="submit">Enviar</button>
+        <button id="send-btn" class="btn btn-primary" type="submit">Enviar</button>
       </form>
     </section>
 
@@ -1010,6 +1016,9 @@
       ambientAudioEnabled: false,
       ambientAudioCtx: null,
       ambientMasterGain: null,
+      isSendingMessage: false,
+      isFetchingMessages: false,
+      renderedMessageIds: new Set(),
     };
 
     const CLIENT_CVV_ALERT =
@@ -1645,6 +1654,9 @@
       state.sessionId = sessionId;
       state.partnerAlias = partnerAlias;
       state.lastMessageId = 0;
+      state.isSendingMessage = false;
+      state.isFetchingMessages = false;
+      state.renderedMessageIds = new Set();
       state.e2eeSharedKey = partnerPublicKey
         ? await deriveE2eeSharedKey(partnerPublicKey)
         : null;
@@ -1673,6 +1685,8 @@
     }
 
     function appendMessage(msg) {
+      if (msg.id && state.renderedMessageIds.has(msg.id)) return;
+      if (msg.id) state.renderedMessageIds.add(msg.id);
       const box = document.getElementById("chat-box");
       const wrapper = document.createElement("div");
       const isSelf = msg.sender_id === state.userId;
@@ -1776,104 +1790,136 @@
       }, 3000);
     }
 
+    function handleInputKeydown(event) {
+      if (event.key === "Enter" && (event.repeat || state.isSendingMessage)) {
+        event.preventDefault();
+      }
+    }
+
     async function fetchMessages() {
-      if (!state.sessionId || !state.userId) return;
-      const url = `/api/messages?session_id=${encodeURIComponent(state.sessionId)}&user_id=${encodeURIComponent(state.userId)}&after_id=${state.lastMessageId}`;
-      const res = await fetch(url);
-      const data = await res.json();
-      if (!data.active) {
-        finishEndedScreen("A sessão foi encerrada (ou expirou por inatividade) e todo o histórico foi apagado.");
-        return;
-      }
-      renderTypingIndicator(Boolean(data.partner_typing));
-      if (data.risk_alert_message) {
-        showRiskAlert(data.risk_alert_message);
-      }
-      for (const msg of data.messages) {
-        if (msg.id > state.lastMessageId) {
-          state.lastMessageId = msg.id;
-          let displayMsg = msg;
-          if (msg.e2ee && state.e2eeSharedKey) {
-            try {
-              const clearText = await e2eeDecrypt(state.e2eeSharedKey, msg.content);
-              displayMsg = { ...msg, content: clearText };
-            } catch (_) {
-              displayMsg = { ...msg, content: "[Mensagem cifrada E2EE]" };
-            }
-          }
-          appendMessage(displayMsg);
+      if (!state.sessionId || !state.userId || state.isFetchingMessages) return;
+      state.isFetchingMessages = true;
+      try {
+        const url = `/api/messages?session_id=${encodeURIComponent(state.sessionId)}&user_id=${encodeURIComponent(state.userId)}&after_id=${state.lastMessageId}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!data.active) {
+          finishEndedScreen("A sessão foi encerrada (ou expirou por inatividade) e todo o histórico foi apagado.");
+          return;
         }
+        renderTypingIndicator(Boolean(data.partner_typing));
+        if (data.risk_alert_message) {
+          showRiskAlert(data.risk_alert_message);
+        }
+        for (const msg of data.messages) {
+          if (msg.id > state.lastMessageId) {
+            state.lastMessageId = msg.id;
+            if (state.renderedMessageIds.has(msg.id)) continue;
+            let displayMsg = msg;
+            if (msg.e2ee && state.e2eeSharedKey) {
+              try {
+                const clearText = await e2eeDecrypt(state.e2eeSharedKey, msg.content);
+                displayMsg = { ...msg, content: clearText };
+              } catch (_) {
+                displayMsg = { ...msg, content: "[Mensagem cifrada E2EE]" };
+              }
+            }
+            appendMessage(displayMsg);
+          }
+        }
+      } finally {
+        state.isFetchingMessages = false;
       }
     }
 
     async function sendMessage(event) {
       event.preventDefault();
+      if (state.isSendingMessage || !state.sessionId || !state.userId) return;
+
       const input = document.getElementById("msg-input");
+      const sendBtn = document.getElementById("send-btn");
       const text = input.value;
-      if (!text.trim()) return;
+      const localPlaintext = text.trim();
+      if (!localPlaintext) return;
+
+      state.isSendingMessage = true;
+      sendBtn.disabled = true;
+      sendBtn.textContent = "Enviando...";
 
       const abuseBanner = document.getElementById("abuse-banner");
       abuseBanner.classList.add("hidden");
 
-      const usingE2EE = Boolean(state.e2eeSharedKey);
-      let payloadBody;
-      let localPlaintext = text.trim();
+      try {
+        const usingE2EE = Boolean(state.e2eeSharedKey);
+        let payloadBody;
 
-      if (usingE2EE) {
-        const localCheck = moderateClientMessage(text);
-        if (!localCheck.allowed) {
-          abuseBanner.textContent = localCheck.feedback;
+        if (usingE2EE) {
+          const localCheck = moderateClientMessage(text);
+          if (!localCheck.allowed) {
+            abuseBanner.textContent = localCheck.feedback;
+            abuseBanner.classList.remove("hidden");
+            if (localCheck.riskAlert) showRiskAlert(localCheck.riskAlert);
+            return;
+          }
+          const sealed = await e2eeEncrypt(state.e2eeSharedKey, localPlaintext);
+          payloadBody = {
+            session_id: state.sessionId,
+            sender_id: state.userId,
+            text: sealed,
+            e2ee: true,
+            risk_alert: localCheck.risk,
+          };
+        } else {
+          payloadBody = {
+            session_id: state.sessionId,
+            sender_id: state.userId,
+            text,
+          };
+        }
+
+        // Limpa o campo imediatamente antes da requisição para evitar reenvios por Enter rápido
+        input.value = "";
+        stopTypingNotice();
+
+        const res = await fetch("/api/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payloadBody),
+        });
+        const data = await res.json();
+        if (res.status === 429 || res.status === 400) {
+          input.value = text;
+          abuseBanner.textContent = data.error || "Aguarde alguns segundos antes de enviar novamente.";
           abuseBanner.classList.remove("hidden");
-          if (localCheck.riskAlert) showRiskAlert(localCheck.riskAlert);
           return;
         }
-        const sealed = await e2eeEncrypt(state.e2eeSharedKey, localPlaintext);
-        payloadBody = {
-          session_id: state.sessionId,
-          sender_id: state.userId,
-          text: sealed,
-          e2ee: true,
-          risk_alert: localCheck.risk,
-        };
-      } else {
-        payloadBody = {
-          session_id: state.sessionId,
-          sender_id: state.userId,
-          text,
-        };
-      }
+        if (!res.ok) {
+          finishEndedScreen(data.error || "Sessão encerrada.");
+          return;
+        }
+        if (!data.allowed) {
+          input.value = text;
+          abuseBanner.textContent = data.feedback_message || "Mensagem bloqueada pela moderação.";
+          abuseBanner.classList.remove("hidden");
+          if (data.risk_alert_message) showRiskAlert(data.risk_alert_message);
+          return;
+        }
 
-      const res = await fetch("/api/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payloadBody),
-      });
-      const data = await res.json();
-      if (res.status === 429 || res.status === 400) {
-        abuseBanner.textContent = data.error || "Aguarde alguns segundos antes de enviar novamente.";
-        abuseBanner.classList.remove("hidden");
-        return;
-      }
-      if (!res.ok) {
-        finishEndedScreen(data.error || "Sessão encerrada.");
-        return;
-      }
-      if (!data.allowed) {
-        abuseBanner.textContent = data.feedback_message || "Mensagem bloqueada pela moderação.";
-        abuseBanner.classList.remove("hidden");
         if (data.risk_alert_message) showRiskAlert(data.risk_alert_message);
-        return;
-      }
-
-      input.value = "";
-      stopTypingNotice();
-      if (data.risk_alert_message) showRiskAlert(data.risk_alert_message);
-      if (data.message && data.message.id > state.lastMessageId) {
-        state.lastMessageId = data.message.id;
-        const msgToShow = usingE2EE
-          ? { ...data.message, content: localPlaintext }
-          : data.message;
-        appendMessage(msgToShow);
+        if (data.message && data.message.id > state.lastMessageId) {
+          state.lastMessageId = data.message.id;
+          const msgToShow = usingE2EE
+            ? { ...data.message, content: localPlaintext }
+            : data.message;
+          appendMessage(msgToShow);
+        }
+      } finally {
+        state.isSendingMessage = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = "Enviar";
+        if (!document.getElementById("screen-chat").classList.contains("hidden")) {
+          input.focus();
+        }
       }
     }
 
@@ -1986,6 +2032,9 @@
       state.sessionId = null;
       state.partnerAlias = null;
       state.lastMessageId = 0;
+      state.isSendingMessage = false;
+      state.isFetchingMessages = false;
+      state.renderedMessageIds = new Set();
       state.ecdhPrivateKey = null;
       state.e2eeSharedKey = null;
       state.lastTypingSentAt = 0;
