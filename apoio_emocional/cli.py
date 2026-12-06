@@ -1,150 +1,128 @@
-"""Interface de linha de comando (CLI) para demonstração e uso via terminal."""
+"""Demonstração completa pelo terminal (CLI).
+
+O mesmo terminal controla os dois lados da conversa (Estudante e Ouvinte) com
+o comando ``/trocar``. Isso permite mostrar todo o fluxo mesmo sem navegador.
+A lógica é exatamente a mesma do servidor web (``SupportNetworkManager``).
+"""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-from .identity import UserRole
+from . import config
+from .archive import AnonymousArchive
+from .identity import AnonymousParticipant, UserRole
+from .pairing_queue import Urgency
 from .queue_manager import SupportNetworkManager
-from .storage import EphemeralStorage
+from .storage import ActiveSessionStore
 
-DEFAULT_DB_PATH = Path("data/apoio_emocional.db")
-DEFAULT_JSON_DIR = Path("data/sessions")
+COMMANDS_HELP = """Comandos durante o atendimento:
+  /trocar     alterna entre Estudante e Ouvinte (simula os dois lados)
+  /historico  mostra as mensagens da sessão ativa
+  /auditoria  mostra quantas sessões, mensagens e chaves existem agora
+  /encerrar   encerra, apaga tudo e pede a avaliação anônima"""
+
+
+def _ask(prompt: str, valid: tuple[str, ...]) -> str:
+    answer = ""
+    while answer not in valid:
+        try:
+            answer = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return valid[0]
+    return answer
+
+
+def _print_audit(manager: SupportNetworkManager) -> None:
+    audit = manager.audit()
+    print(
+        f"  [auditoria] sessões ativas: {audit['active_sessions']} | "
+        f"mensagens guardadas: {audit['stored_messages']} | "
+        f"chaves de cifra: {audit['active_cipher_keys']}"
+    )
+
+
+def _send(manager: SupportNetworkManager, author: AnonymousParticipant, text: str) -> None:
+    result = manager.send_message(author.token, text)
+    moderation = result.moderation
+    if not moderation.allowed:
+        print(f"\n[MENSAGEM NÃO ENVIADA] {moderation.feedback_message}")
+    elif result.message is not None:
+        print(f"  (entregue e cifrada como {result.message.sender_alias}: {result.message.content!r})")
+    if moderation.privacy_notice:
+        print(f"[PRIVACIDADE] {moderation.privacy_notice}")
+    if moderation.risk_alert_message:
+        print(f"\n[ACOLHIMENTO — {author.role.label}] {moderation.risk_alert_message}")
+    print()
 
 
 def run_cli_demo(
-    db_path: str | Path | None = None,
-    json_dir: str | Path | None = None,
+    archive_path: str | Path = config.DEFAULT_ARCHIVE_DB_PATH,
+    json_dir: str | Path | None = config.DEFAULT_JSON_DIR,
 ) -> None:
-    """Executa uma sessão interativa completa no terminal.
-
-    Permite iniciar uma sessão escolhendo o papel (Estudante ou Ouvinte),
-    parear automaticamente com um colega simulado ou alternar entre os dois
-    papéis no mesmo terminal para testes e demonstrações ao vivo.
-    """
-    resolved_db = db_path or os.environ.get("APOIO_DB_PATH") or DEFAULT_DB_PATH
-    resolved_json = json_dir or os.environ.get("APOIO_JSON_DIR") or DEFAULT_JSON_DIR
-    storage = EphemeralStorage(db_path=resolved_db, json_archive_dir=resolved_json)
-    manager = SupportNetworkManager(storage=storage)
+    """Executa uma sessão completa de apoio no terminal."""
+    manager = SupportNetworkManager(
+        store=ActiveSessionStore(),
+        archive=AnonymousArchive(archive_path, json_dir),
+    )
     try:
         print("=" * 64)
-        print(" REDE ANÔNIMA DE APOIO EMOCIONAL PARA ESTUDANTES — CLI")
+        print(" REDE ANÔNIMA DE APOIO EMOCIONAL — MODO DEMONSTRAÇÃO (CLI)")
         print("=" * 64)
         print("Privacidade: nenhum nome, e-mail ou matrícula é solicitado.")
-        print("Escolha como iniciar:")
         print("  1 - Entrar como Estudante (busca apoio)")
         print("  2 - Entrar como Ouvinte (oferece apoio)")
+        first_role = UserRole.ESTUDANTE if _ask("Opção (1 ou 2): ", ("1", "2")) == "1" else UserRole.OUVINTE
 
-        choice = ""
-        while choice not in ("1", "2"):
-            choice = input("Opção (1 ou 2): ").strip()
+        urgency = Urgency.NORMAL
+        if first_role is UserRole.ESTUDANTE:
+            if _ask("Precisa conversar agora? (s/n): ", ("n", "s")) == "s":
+                urgency = Urgency.AGORA
+                print(f"Você terá prioridade. Se estiver em perigo, ligue {config.CVV_PHONE} (CVV, 24h).")
 
-        primary_role = UserRole.ESTUDANTE if choice == "1" else UserRole.OUVINTE
-        partner_role = UserRole.OUVINTE if primary_role is UserRole.ESTUDANTE else UserRole.ESTUDANTE
-
-        primary_join = manager.join(primary_role)
-        print(
-            f"\nVocê entrou na fila como {primary_role.label} com ID temporário: "
-            f"{primary_join.participant.alias}"
-        )
-
-        # Pareia automaticamente com o segundo participante para fluxo completo em CLI.
-        partner_join = manager.join(partner_role)
-        session = partner_join.session
-        assert session is not None
-
-        print(
-            f"Pareamento automático concluído! Par conectado: {partner_join.participant.alias}\n"
-            f"Criptografia ativa da sessão: {session.cipher_backend}"
-        )
-        print("\nComandos disponíveis durante o atendimento:")
-        print("  /trocar   -> alternar entre Estudante e Ouvinte para simular conversa")
-        print("  /historico -> exibir mensagens decifradas da sessão ativa")
-        print("  /encerrar -> finalizar atendimento e apagar histórico do banco")
+        code = config.LISTENER_ACCESS_CODE
+        first = manager.join(first_role, urgency=urgency, listener_code=code)
+        print(f"\nVocê entrou como {first_role.label}. Apelido temporário: {first.participant.alias}")
+        other_role = UserRole.OUVINTE if first_role is UserRole.ESTUDANTE else UserRole.ESTUDANTE
+        second = manager.join(other_role, listener_code=code)  # par simulado para a demo
+        if second.session is None:
+            raise RuntimeError("Falha inesperada no pareamento da demonstração.")
+        print(f"Pareamento automático concluído com {second.participant.alias}.")
+        print(f"Cifra da sessão: {second.session.cipher_backend}\n")
+        print(COMMANDS_HELP)
         print("-" * 64)
 
-        active_participant = primary_join.participant
-
+        current = first.participant
         while True:
-            prompt_label = f"[{active_participant.role.label} {active_participant.alias}] > "
             try:
-                text = input(prompt_label)
+                text = input(f"[{current.role.label} {current.alias}] > ")
             except (EOFError, KeyboardInterrupt):
                 text = "/encerrar"
-
             command = text.strip().lower()
+
             if command == "/trocar":
-                active_participant = (
-                    partner_join.participant
-                    if active_participant.user_id == primary_join.participant.user_id
-                    else primary_join.participant
-                )
-                print(
-                    f"-> Agora enviando como {active_participant.role.label} "
-                    f"({active_participant.alias})."
-                )
-                continue
-
-            if command == "/historico":
-                messages = manager.fetch_messages(
-                    session.session_id,
-                    active_participant.user_id,
-                )
-                if not messages:
-                    print("(Nenhuma mensagem registrada nesta sessão até o momento.)")
-                else:
-                    for msg in messages:
-                        print(f"  {msg.sender_alias}: {msg.content}")
-                continue
-
-            if command == "/encerrar":
-                ended = manager.end_session(session.session_id, active_participant.user_id)
-                print(
-                    f"\nSessão encerrada com segurança.\n"
-                    f"Mensagens apagadas: {ended.purged_messages} | "
-                    f"Restantes no banco: {ended.remaining_messages}"
-                )
-                if ended.summary is not None:
-                    print(
-                        f"Resumo anônimo salvo (SQLite + JSON): ID {ended.summary.summary_id} | "
-                        f"Duração: {ended.summary.duration_seconds:.1f}s | "
-                        f"Alerta CVV: {'Sim' if ended.summary.risk_alert_triggered else 'Não'}"
-                    )
+                current = second.participant if current is first.participant else first.participant
+                print(f"-> Agora escrevendo como {current.role.label} ({current.alias}).")
+            elif command == "/historico":
+                for message in manager.fetch_messages(current.token)["messages"]:
+                    print(f"  {message['sender_alias']}: {message['content']}")
+            elif command == "/auditoria":
+                _print_audit(manager)
+            elif command == "/encerrar":
+                ended = manager.end_session(current.token)
+                print(f"\nSessão encerrada. Mensagens apagadas: {ended.purged_messages} | "
+                      f"restantes: {ended.remaining_messages}")
+                _print_audit(manager)
+                student_token = ended.feedback_token or manager.status(
+                    first.participant.token if first_role is UserRole.ESTUDANTE else second.participant.token
+                ).get("feedback_token")
+                if student_token:
+                    helped = _ask("\nAvaliação anônima — esta conversa ajudou? (s/n): ", ("s", "n")) == "s"
+                    summary = manager.submit_feedback(student_token, helped)
+                    print(f"Obrigado! Avaliações registradas: {summary['total']} "
+                          f"(ajudou: {summary['helped_yes']}).")
                 break
-
-            result = manager.send_message(
-                session.session_id,
-                active_participant.user_id,
-                text,
-            )
-            if not result.moderation.allowed:
-                print(f"\n[BLOQUEIO DE ABUSO] {result.moderation.feedback_message}")
-                if result.moderation.risk_alert_message:
-                    print(f"[ALERTA DE RISCO] {result.moderation.risk_alert_message}")
-                print()
-                continue
-
-            if result.moderation.risk_detected and result.moderation.risk_alert_message:
-                print(f"\n[ALERTA DE RISCO — AJUDA IMEDIATA]")
-                print(f"{result.moderation.risk_alert_message}\n")
-
-            if result.stored_message is not None:
-                print(
-                    f"  (Mensagem cifrada e entregue como {result.stored_message.sender_alias})"
-                )
-
-        answer = ""
-        while answer not in ("s", "n", "sim", "nao", "não"):
-            try:
-                answer = input("\nAvaliação anônima — Esta conversa ajudou? (s/n): ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                answer = "s"
-        helped = answer in ("s", "sim")
-        summary = manager.submit_feedback(helped)
-        print(
-            f"Obrigado! Avaliação registrada anonimamente "
-            f"(Total: {summary['total']}, Ajudou: {summary['helped_yes']})."
-        )
+            else:
+                _send(manager, current, text)
     finally:
-        manager.storage.close()
+        manager.close()

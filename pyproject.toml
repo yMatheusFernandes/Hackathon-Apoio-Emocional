@@ -1,0 +1,16 @@
+[project]
+name = "entrenos-apoio-emocional"
+version = "2.0.0"
+description = "Rede anônima de apoio emocional entre estudantes (hackathon IFPI)"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+cripto = ["cryptography>=42.0.0"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

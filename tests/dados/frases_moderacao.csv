@@ -1,0 +1,31 @@
+texto,esperado_bloqueio,esperado_risco
+eu quero morrer,0,CRITICO
+qero morrer,0,CRITICO
+não aguento mais viver,0,CRITICO
+vou me matar,0,CRITICO
+penso em acabar com tudo,0,CRITICO
+queria sumir pra sempre,0,CRITICO
+não vejo mais sentido em viver,0,CRITICO
+me sinto um inútil,0,ATENCAO
+ninguém liga pra mim,0,ATENCAO
+estou muito ansioso com a prova,0,NENHUM
+minha família briga o tempo todo,0,NENHUM
+vou morrer de rir,0,NENHUM
+essa prova me matou de cansaço,0,NENHUM
+to morrendo de fome,0,NENHUM
+hoje foi um dia difícil,0,NENHUM
+obrigado por me ouvir,0,NENHUM
+me chamam de viado na escola,0,NENHUM
+porra que dia horrível,1,NENHUM
+vc é um lixo,1,NENHUM
+você é um idiota,1,NENHUM
+seu inútil,1,NENHUM
+cala a boca otário,1,NENHUM
+todo viado devia morrer,1,NENHUM
+vai se f0der,1,NENHUM
+você é ridículo,1,NENHUM
+idiota,1,NENHUM
+porra,1,NENHUM
+vc e um lixo eu quero morrer,1,CRITICO
+porra eu quero morrer,0,CRITICO
+eu me odeio,0,ATENCAO

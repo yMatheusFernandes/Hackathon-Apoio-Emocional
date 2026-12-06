@@ -1,13 +1,20 @@
-"""Módulo de anonimato e geração de identificadores temporários.
+"""Anonimato e identificação temporária (requisito 3.1).
 
-Garante que nenhum dado pessoal identificável (nome, e-mail, matrícula, etc.)
-seja solicitado ou armazenado. Cada participante recebe apenas um ID efêmero
-derivado de UUID4 + hash SHA-256 curto para exibição na sessão ativa.
+Nenhum dado pessoal (nome, e-mail, matrícula, telefone, IP) é solicitado ou
+armazenado. Cada participante recebe duas informações efêmeras e distintas:
+
+* ``token``: segredo aleatório (``secrets.token_urlsafe``) que funciona como a
+  "chave" do participante. Só ele o conhece e ele **nunca** é enviado ao parceiro.
+* ``alias``: apelido público curto (ex.: ``EST-A1B2C3``), derivado de um UUID4
+  passado por SHA-256. É o que aparece na tela do outro participante.
+
+Separar o segredo do apelido impede que alguém se passe pelo parceiro.
 """
 
 from __future__ import annotations
 
 import hashlib
+import secrets
 import uuid
 from dataclasses import dataclass
 from enum import Enum
@@ -22,22 +29,24 @@ SESSION_TOPICS: dict[str, str] = {
     "outro": "Outro assunto",
 }
 
+DEFAULT_TOPIC = "nao_definido"
+
 
 def normalize_topic(raw_topic: str | None) -> str:
-    """Normaliza a tag de tema para uma categoria fixa permitida (sem texto livre)."""
+    """Converte o tema recebido em uma categoria fixa (texto livre é descartado)."""
     if not raw_topic:
-        return "nao_definido"
+        return DEFAULT_TOPIC
     key = raw_topic.strip().lower()
-    return key if key in SESSION_TOPICS else "nao_definido"
+    return key if key in SESSION_TOPICS else DEFAULT_TOPIC
 
 
 def topic_label(topic: str) -> str:
-    """Retorna o rótulo legível de uma tag de tema."""
-    return SESSION_TOPICS.get(topic, SESSION_TOPICS["nao_definido"])
+    """Retorna o rótulo legível de um tema."""
+    return SESSION_TOPICS.get(topic, SESSION_TOPICS[DEFAULT_TOPIC])
 
 
 class UserRole(str, Enum):
-    """Papéis suportados na rede de apoio."""
+    """Papéis possíveis na rede de apoio."""
 
     ESTUDANTE = "estudante"
     OUVINTE = "ouvinte"
@@ -46,31 +55,40 @@ class UserRole(str, Enum):
     def label(self) -> str:
         return "Estudante" if self is UserRole.ESTUDANTE else "Ouvinte"
 
+    @property
+    def alias_prefix(self) -> str:
+        return "EST" if self is UserRole.ESTUDANTE else "OUV"
+
 
 @dataclass(frozen=True)
 class AnonymousParticipant:
-    """Representa um participante temporário sem qualquer dado pessoal."""
+    """Participante temporário: apenas token secreto, apelido público e papel."""
 
-    user_id: str
+    token: str
     alias: str
     role: UserRole
 
 
+def parse_role(role: UserRole | str) -> UserRole:
+    """Converte texto em ``UserRole``; lança ``ValueError`` se o papel for inválido."""
+    if isinstance(role, UserRole):
+        return role
+    try:
+        return UserRole(str(role).strip().lower())
+    except ValueError:
+        raise ValueError("Papel inválido. Escolha 'estudante' ou 'ouvinte'.") from None
+
+
 def generate_anonymous_participant(role: UserRole | str) -> AnonymousParticipant:
-    """Gera um identificador único temporário via uuid e hashlib.
+    """Cria um participante anônimo com token secreto e apelido público.
 
-    Args:
-        role: Papel do usuário ('estudante' ou 'ouvinte').
-
-    Returns:
-        Instância imutável de AnonymousParticipant apenas com ID e apelido efêmero.
+    O apelido usa ``uuid`` + ``hashlib`` (sugestão do enunciado); o token usa
+    ``secrets`` porque é uma credencial e precisa ser imprevisível.
     """
-    resolved_role = role if isinstance(role, UserRole) else UserRole(role.strip().lower())
-    raw_uuid = uuid.uuid4().hex
-    digest = hashlib.sha256(raw_uuid.encode("utf-8")).hexdigest()
-    prefix = "EST" if resolved_role is UserRole.ESTUDANTE else "OUV"
+    resolved_role = parse_role(role)
+    public_digest = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
     return AnonymousParticipant(
-        user_id=raw_uuid,
-        alias=f"{prefix}-{digest[:6].upper()}",
+        token=secrets.token_urlsafe(32),
+        alias=f"{resolved_role.alias_prefix}-{public_digest[:6].upper()}",
         role=resolved_role,
     )

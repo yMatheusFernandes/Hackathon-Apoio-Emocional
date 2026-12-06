@@ -1,199 +1,186 @@
-# Rede Anônima de Apoio Emocional para Estudantes
+# EntreNós — Rede Anônima de Apoio Emocional para Estudantes
 
-Plataforma web e CLI de acolhimento emocional anônimo entre pares estudantis, desenvolvida para o desafio **Hackathon — IFPI Campus Piripiri**.
+Plataforma em **Python (biblioteca padrão)** onde estudantes conversam de forma
+anônima com ouvintes voluntários autorizados. Tudo é temporário: ao encerrar a
+conversa as mensagens e as chaves de cifra são apagadas e fica apenas um resumo
+estatístico sem dados pessoais.
 
-O sistema conecta **Estudantes** (que buscam desabafar) a **Ouvintes** voluntários (que oferecem escuta empática) com **zero coleta de dados pessoais**, **criptografia ponta a ponta (ECDH P-256 + AES-256-GCM)**, **moderação automatizada + protocolo CVV 188**, **descarte integral das mensagens ao encerrar** e suporte completo a execução local (**Python 3.10+ / SQLite / JSON**) ou deploy serverless na **Cloudflare Pages + D1**.
-
----
-
-## Sumário
-
-- [Privacidade e Segurança por Design](#privacidade-e-segurança-por-design)
-- [Funcionalidades Implementadas](#funcionalidades-implementadas)
-- [Arquitetura e Fluxo de Dados](#arquitetura-e-fluxo-de-dados)
-- [Estrutura do Projeto](#estrutura-do-projeto)
-- [Como Executar Localmente](#como-executar-localmente)
-- [Deploy na Cloudflare (Pages + Functions + D1)](#deploy-na-cloudflare-pages--functions--d1)
-- [Referência da API HTTP](#referência-da-api-http)
-- [Testes Automatizados](#testes-automatizados)
+> **Aviso ético:** é um protótipo acadêmico de apoio entre pares. Não substitui
+> atendimento psicológico. Em risco imediato: **CVV 188** (24h, gratuito,
+> [cvv.org.br](https://cvv.org.br)) ou **SAMU 192**.
 
 ---
 
-## Privacidade e Segurança por Design
+## Avalie em 2 minutos
 
-- **Zero PII (Dados Pessoais Identificáveis):** não solicita nome, e-mail, matrícula, telefone ou IP em logs HTTP. Cada participante recebe apenas um identificador efêmero derivado de `UUID4` + `SHA-256` (ex.: `EST-A1B2C3` e `OUV-9F8E7D`).
-- **Criptografia Ponta a Ponta Real (E2EE):**
-  - No navegador (`https://` ou `localhost`), os participantes geram pares de chaves efêmeros **ECDH P-256** e derivam localmente uma chave compartilhada **AES-256-GCM** (`e2ee-ecdh-p256-aes-gcm`). O servidor e o banco D1/SQLite armazenam apenas texto cifrado opaco, sem nunca ter acesso à chave compartilhada ou ao conteúdo.
-  - Em clientes CLI ou API sem suporte a ECDH, há *fallback* transparente para cifra efêmera por sessão (`cryptography.fernet.Fernet` ou `HMAC-SHA256` stdlib localmente; `Web Crypto AES-256-GCM` na Cloudflare), com chave destruída ao encerrar.
-- **Descarte Integral + Banco Leve Pós-Sessão:**
-  - Ao encerrar a sessão (`end_session`), por denúncia (`/api/report`) ou por expiração automática de inatividade (**TTL de 30 minutos**), todas as mensagens e chaves da sessão são apagadas (com `VACUUM` no SQLite local).
-  - Apenas um **resumo estritamente anônimo** (ID hash, início/fim, duração, quantidade de mensagens, tema fixo, se houve alerta CVV e motivo de encerramento — **sem identidades nem texto de mensagens**) é gravado no banco leve (**SQLite** em `data/apoio_emocional.db` ou **Cloudflare D1**) e exportado em **JSON** (`data/sessions/*.json` localmente e `GET /api/sessions/export`).
-
----
-
-## Funcionalidades Implementadas
-
-### Requisitos Obrigatórios (MVP)
-1. **Anonimato e Identificação Temporária** ([`apoio_emocional/identity.py`](apoio_emocional/identity.py))
-   - Geração de IDs efêmeros (`EST-*` / `OUV-*`) e validação estrita de categorias fixas de tema (`nao_definido`, `geral`, `estudos`, `ansiedade`, `familia`, `solidao`, `outro`), sem texto livre para evitar vazamento de PII.
-2. **Fluxo Completo de Desabafo e Acolhimento** ([`apoio_emocional/web_server.py`](apoio_emocional/web_server.py), [`apoio_emocional/cli.py`](apoio_emocional/cli.py))
-   - Interface **Web responsiva** (mobile e desktop) e interface **CLI** interativa no terminal.
-   - Pareamento automático em filas FIFO separadas para **Estudante** e **Ouvinte**, com limpeza automática de fila via `navigator.sendBeacon` ao fechar a aba.
-3. **Moderação Automatizada e Protocolo de Segurança** ([`apoio_emocional/moderation.py`](apoio_emocional/moderation.py))
-   - **Bloqueio de abuso:** normalização de texto (remoção de acentos, *leetspeak*, separadores de evasão como `f.d.p` / `f d p`, repetições exageradas e emojis ofensivos como `🖕`, `💩`, `🤡`) + expressões regulares para impedir envio e armazenamento de palavrões, ofensas e discurso de ódio.
-   - **Alerta de risco (CVV 188):** detecção de termos e emojis associados a crise grave ou risco à integridade, exibindo imediatamente o banner obrigatório com contato do **CVV (Centro de Valorização da Vida)** — ligação gratuita 24h pelo **188** e chat em **cvv.org.br**.
-
-### Diferenciais de Experiência, Ética e Engenharia
-- **Acolhimento na Tela de Espera:** exercício de **respiração guiada 4-4-6** em `requestAnimationFrame` com contagem regressiva ao vivo e texto adaptado por papel (*Estudante*: alívio de ansiedade; *Ouvinte*: preparação para escuta empática), além de **som ambiente calmo opcional** sintetizado em `Web Audio API` (desligado por padrão, sem arquivos MP3 externos).
-- **Guia Rápido de Escuta Empática (Ouvinte):** painel retrátil exclusivo para o ouvinte com boas práticas (*escutar sem julgar*, *não dar diagnósticos*, *orientar CVV 188 em risco*).
-- **Botão Fixo "Ajuda Imediata (188)":** modal acessível em qualquer tela com links diretos para **CVV (188 / cvv.org.br)**, **SAMU (192)**, **CAPS (SUS)** e orientação para a **Assistência Estudantil / Psicologia do IFPI Campus Piripiri**.
-- **Chat Polido e Seguro:**
-  - Trava contra envios duplicados ao pressionar `Enter` rapidamente (`isSendingMessage` + `renderedMessageIds`).
-  - Indicador bidirecional e animado (*"está digitando..."*) para ambos os participantes.
-  - Horário minimalista `HH:MM` estilo WhatsApp no fuso local.
-  - Seletor enxuto com 6 emojis acolhedores pré-aprovados (`💚`, `🫂`, `🤝`, `🌿`, `😔`, `✨`).
-  - *Rate limiting* anti-spam (`429 Too Many Requests` acima de 8 mensagens em 10s).
-  - Modal gráfico **Sair e Denunciar** (`POST /api/report`) que encerra a conversa, apaga tudo imediatamente e contabiliza alerta anônimo de desconforto.
-- **Pós-Atendimento Contextualizado:**
-  - Informa claramente **quem encerrou a conversa** (`Você`, `Estudante`, `Ouvinte` ou `Sistema` por inatividade).
-  - **Estudante** responde à avaliação anônima *"Esta conversa ajudou?"* sem vínculo com sessão ou mensagens.
-  - **Ouvinte** recebe mensagem de agradecimento pela escuta voluntária e lembrete de autocuidado.
-- **Painel Visual de Métricas Anônimas:** KPIs agregados (sessões encerradas, % de avaliação positiva, duração média, alertas CVV) e distribuição por tema via `GET /api/stats` e download JSON em `GET /api/sessions/export`.
-
----
-
-## Arquitetura e Fluxo de Dados
-
-```mermaid
-flowchart LR
-    B1["Navegador (Estudante)<br/>ECDH P-256 + Moderação + AES-GCM"] <-->|"HTTPS / API JSON"| API["Backend Python (http.server)<br/>ou Cloudflare Pages Functions"]
-    B2["Navegador (Ouvinte)<br/>ECDH P-256 + Moderação + AES-GCM"] <-->|"HTTPS / API JSON"| API
-    API -->|"Sessão Ativa (cifrado / E2EE opaco)"| DB[("SQLite local / Cloudflare D1")]
-    API -->|"Ao Encerrar / Denunciar / Expirar TTL"| PURGE["Apaga mensagens + chaves<br/>Grava resumo anônimo (sem PII)"]
-    PURGE --> DB
-    PURGE --> JSON["Snapshots JSON<br/>data/sessions/*.json | /api/sessions/export | R2"]
-```
-
----
-
-## Estrutura do Projeto
-
-```text
-.
-├── main.py                                   # Ponto de entrada principal (Web ou CLI)
-├── requirements.txt                          # Dependência opcional (cryptography)
-├── wrangler.toml                             # Configuração do Cloudflare Pages + D1
-├── apoio_emocional/
-│   ├── __init__.py
-│   ├── __main__.py                           # Suporte a `python -m apoio_emocional`
-│   ├── identity.py                           # IDs efêmeros (uuid + sha256) e temas fixos
-│   ├── moderation.py                         # Filtro de abuso/emojis e alerta CVV 188
-│   ├── crypto.py                             # Cifra efêmera de fallback por sessão
-│   ├── storage.py                            # SQLite efêmero + resumos SQLite/JSON + TTL
-│   ├── queue_manager.py                      # Filas FIFO, E2EE, typing, rate limit e denúncia
-│   ├── web_server.py                         # Servidor HTTP e API JSON (stdlib)
-│   ├── cli.py                                # Interface interativa de terminal (CLI)
-│   └── static/
-│       └── index.html                        # Interface Web responsiva (E2EE + UI completa)
-├── functions/
-│   └── api/
-│       └── [[path]].js                       # Roteador Cloudflare Pages Functions (/api/*)
-├── cloudflare/
-│   ├── worker.js                             # Handler de API serverless para D1 + Web Crypto
-│   └── migrations/
-│       ├── 0001_init.sql                     # Tabelas base (participants, sessions, messages, summaries, feedback)
-│       ├── 0002_session_topics.sql           # Coluna de tema anônimo fixo
-│       ├── 0003_advanced_security.sql        # Chaves públicas E2EE, TTL, typing, ended_reason e rate_limits
-│       └── 0004_ended_by_role.sql            # Papel efêmero que encerrou a sessão (ended_by_role)
-└── tests/
-    ├── test_identity_and_moderation.py       # Testes de anonimato, abuso, emojis e alerta CVV
-    └── test_storage_crypto_and_flow.py       # Testes de cifra, SQLite/JSON, E2EE, TTL, API HTTP e migrações D1
-```
-
----
-
-## Como Executar Localmente
-
-> **Requisito:** **Python 3.10+** (funciona integralmente com a biblioteca padrão; `cryptography` é opcional).
-
-### 1. Interface Web (Recomendado para demonstração com duas abas)
 ```bash
-python main.py
+python main.py            # abre http://127.0.0.1:8000
 ```
-Opções úteis:
+
+1. Aba 1 → escolha um tema → **Quero desabafar**.
+2. Aba 2 (anônima) → **Sou ouvinte** → código `ouvinte2026` → aceite o compromisso.
+3. Teste estas frases na aba do estudante:
+
+| Frase | O que acontece |
+|---|---|
+| `eu quero morrer` | Entregue + alerta CVV 188 para o estudante e guia de acolhimento para o ouvinte |
+| `vou morrer de rir` | Entregue normalmente (expressão figurada) |
+| `me sinto um inútil` | Entregue + dica de acolhimento (autocrítica, não ofensa) |
+| `vc é um lixo` | **Bloqueado** (ofensa dirigida ao outro) |
+| `meu zap é 86 99999-1234` | Entregue como `meu zap é [contato removido]` |
+
+4. Clique em **Encerrar e apagar** → avalie anonimamente → abra o painel de
+   métricas: sessões ativas = 0, mensagens guardadas = 0.
+
+Sem navegador? `python main.py --cli` roda a demonstração completa no terminal.
+
+---
+
+## Requisitos do hackathon → onde estão no código
+
+| Requisito | Implementação |
+|---|---|
+| Anonimato com ID temporário | [`identity.py`](apoio_emocional/identity.py): token secreto `secrets.token_urlsafe(32)` **separado** do apelido público `EST-XXXXXX` (uuid4 + SHA-256). O parceiro nunca recebe seu token, então não consegue se passar por você. |
+| Chat Estudante/Ouvinte | [`queue_manager.py`](apoio_emocional/queue_manager.py) + [`web_server.py`](apoio_emocional/web_server.py) + [`static/`](apoio_emocional/static) |
+| Moderação com regex | [`moderation.py`](apoio_emocional/moderation.py): normalização anti-evasão → mascaramento de dados pessoais → nível de risco → tipo de ofensa |
+| Alerta de risco (CVV 188) | `RiskLevel.CRITICO` mostra CVV 188 / cvv.org.br / SAMU 192 ao estudante e um guia de acolhimento ao ouvinte |
+| Armazenamento temporário apagado | [`storage.py`](apoio_emocional/storage.py): SQLite `:memory:` com `PRAGMA secure_delete`, mensagens cifradas (Fernet ou fallback stdlib), chave destruída ao encerrar |
+| Extra: fila | [`pairing_queue.py`](apoio_emocional/pairing_queue.py): FIFO com prioridade opcional “preciso conversar agora” |
+| Extra: criptografia | [`crypto.py`](apoio_emocional/crypto.py) |
+| Extra: avaliação anônima | token de avaliação de uso único, sem vínculo com a sessão |
+
+---
+
+## Decisões de projeto
+
+### Por que fila (FIFO) e não pilha (LIFO)?
+Numa pilha, quem chegou por último é atendido primeiro: quem espera há mais
+tempo pode **nunca** ser atendido em horários cheios (starvation). Em apoio
+emocional isso é injusto e perigoso. A fila usa `heapq` com chave
+`(urgência, ordem de chegada)`: dentro de cada nível é FIFO, e quem marca
+“preciso conversar agora” passa à frente. A prioridade vem **só da declaração
+do próprio estudante**, nunca de leitura automática das mensagens. Remover
+quem desistiu custa O(1) (remoção preguiçosa + índice).
+
+### Moderação ética (não só bloquear)
+- **Pedido de ajuda nunca é bloqueado.** Mesmo com palavrão (“porra, eu quero
+  morrer”), o palavrão é mascarado e a mensagem é entregue com o alerta.
+- **Direção do insulto:** “você é um lixo” é bloqueado; “me sinto um lixo” é
+  autocrítica → entregue com dica de acolhimento.
+- **Expressões figuradas** (“morrer de rir”, “a prova me matou”) não disparam alerta.
+- **Relato x ataque:** “me chamam de viado na escola” passa; “todo viado devia morrer” é bloqueado.
+- **Dados pessoais** (telefone, e-mail, @, CPF, matrícula, “meu nome é…”) são
+  mascarados; ouvinte pedindo contato é bloqueado.
+- **Anti-evasão:** leetspeak (`1d10t4`), letras repetidas, erros fonéticos (`qero morrer`).
+
+### Moderação mensurável
 ```bash
-python main.py --host 127.0.0.1 --port 8000 --db-path data/apoio_emocional.db --json-dir data/sessions
+python scripts/avaliar_moderacao.py                                       # conjunto de desenvolvimento
+python scripts/avaliar_moderacao.py tests/dados/frases_moderacao_holdout.csv  # conjunto separado (não ajustado)
 ```
-Abra `http://127.0.0.1:8000` em **duas abas ou janelas** (ou dois dispositivos na mesma rede):
-- Na primeira aba, escolha o tema opcional e clique em **Estudante (Busco Apoio)**.
-- Na segunda aba, clique em **Ouvinte (Ofereço Apoio)**.
-- O pareamento e a negociação de chave **ECDH P-256** acontecem automaticamente.
+Resultado atual no conjunto separado (16 frases sintéticas): bloqueio de
+ofensas F1 = 1,00; risco crítico precisão 1,00 / revocação 0,75. O erro
+restante (“comprei remédio pra tomar tudo de uma vez”) fica documentado de
+propósito: regex tem limites, por isso o ouvinte também recebe orientação e o
+CVV está sempre visível.
 
-### 2. Interface via Terminal (CLI)
+### Privacidade e segurança
+- Nenhum dado pessoal é pedido; o token só vive na memória da aba e viaja no cabeçalho `X-Apoio-Token` (nunca em URL, cookie ou localStorage).
+- Cabeçalhos de segurança: CSP sem script inline, `X-Frame-Options`, `Referrer-Policy: no-referrer`, `no-store`.
+- Limite de corpo da requisição, de tamanho da mensagem, de mensagens por janela e tamanho máximo da fila.
+- Encerramento automático por inatividade (30 min) e por aba fechada (`sendBeacon` + heartbeat de 120 s).
+- Botão **Saída rápida** (ou Esc duas vezes): apaga a sessão e abre uma página neutra.
+- O arquivo anônimo guarda só: hora arredondada, duração, nº de mensagens, se houve alerta, tema e motivo do encerramento. Teste automático confirma que nem texto nem tokens/apelidos chegam ao disco.
+- Ouvintes entram com código de acesso (`APOIO_CODIGO_OUVINTE`, padrão `ouvinte2026`) e aceitam um compromisso de conduta.
+
+### E2EE (criptografia ponta a ponta) — removida nesta versão
+A versão anterior cifrava no navegador, o que impedia o servidor de moderar e
+de disparar o alerta CVV. Como a moderação é requisito obrigatório, a
+moderação agora roda no servidor Python e as mensagens ficam cifradas em
+repouso apenas durante a sessão. E2EE com moderação no cliente fica como
+evolução futura.
+
+---
+
+## Estrutura
+
+```
+main.py                      ponto de entrada
+apoio_emocional/
+  config.py                  constantes (tempos, limites, código do ouvinte, telefones de ajuda)
+  identity.py                papéis, temas, token secreto + apelido público
+  privacy_filter.py          mascaramento de dados pessoais
+  moderation.py              risco (CVV) e ofensas
+  pairing_queue.py           fila FIFO com prioridade
+  crypto.py                  cifra da sessão (Fernet ou stdlib)
+  storage.py                 sessões ativas em SQLite na memória
+  archive.py                 resumo anônimo (SQLite + JSON)
+  queue_manager.py           regras do sistema (entrar, parear, enviar, encerrar, limpar)
+  web_server.py              API HTTP (http.server) + arquivos estáticos
+  cli.py                     demonstração no terminal
+  static/                    index.html, app.css, app.js (sem JS inline)
+scripts/avaliar_moderacao.py métricas de precisão/revocação/F1
+tests/                       testes automatizados + dados sintéticos
+cloudflare/, functions/, wrangler.toml   versão Cloudflare (LEGADA, ver abaixo)
+```
+
+---
+
+## Como executar
+
+Requer **Python 3.10+**. Nenhuma dependência obrigatória.
+
 ```bash
-python main.py --cli
+pip install -r requirements.txt    # opcional: usa Fernet (AES + HMAC) em vez do fallback stdlib
+python main.py                     # web em http://127.0.0.1:8000
+python main.py --port 8080 --host 0.0.0.0
+python main.py --cli               # demonstração no terminal (/trocar, /historico, /auditoria, /encerrar)
+python main.py --estatisticas      # mostra o resumo anônimo salvo
 ```
-Comandos disponíveis durante o atendimento no terminal:
-- `/trocar` — alterna entre Estudante e Ouvinte no mesmo terminal para demonstração ao vivo
-- `/historico` — exibe mensagens decifradas da sessão ativa
-- `/encerrar` — apaga mensagens/chave, grava o resumo anônimo em SQLite + JSON e solicita avaliação
 
----
+Código do ouvinte personalizado (PowerShell): `$env:APOIO_CODIGO_OUVINTE="meu-codigo"; python main.py`
 
-## Deploy na Cloudflare (Pages + Functions + D1)
-
-> **Pré-requisito:** **Node.js 18+** e conta gratuita na [Cloudflare](https://dash.cloudflare.com/).
-
-1. **Autenticar no Wrangler:**
-   ```bash
-   npx wrangler login
-   ```
-2. **Criar o banco SQLite na borda (D1)** *(se ainda não existir)* e confirmar o `database_id` em [`wrangler.toml`](wrangler.toml):
-   ```bash
-   npx wrangler d1 create apoio-emocional-db
-   ```
-3. **Aplicar todas as migrações (`0001` a `0004`)** no D1 local e remoto:
-   ```bash
-   npx wrangler d1 migrations apply apoio-emocional-db --local
-   npx wrangler d1 migrations apply apoio-emocional-db --remote
-   ```
-4. **Criar o projeto no Cloudflare Pages** *(apenas na primeira vez)*:
-   ```bash
-   npx wrangler pages project create apoio-emocional --production-branch main
-   ```
-   *(Se o nome `apoio-emocional` já estiver ocupado em `*.pages.dev`, escolha outro como `apoio-emocional-ifpi` e atualize `name` em `wrangler.toml`.)*
-5. **Testar localmente ou publicar em produção:**
-   ```bash
-   npx wrangler pages dev
-   npx wrangler pages deploy
-   ```
-6. *(Opcional)* Para gravar também um arquivo `.json` individual por sessão em **Cloudflare R2**, crie o bucket (`npx wrangler r2 bucket create apoio-emocional-sessions`) e descomente o bloco `[[r2_buckets]]` em [`wrangler.toml`](wrangler.toml). Sem R2, todos os resumos já ficam salvos no D1 e acessíveis em JSON por `GET /api/sessions/export`.
-
----
-
-## Referência da API HTTP
-
-| Método | Rota | Descrição |
-| :--- | :--- | :--- |
-| `GET` | `/api/health` | Status do serviço, filas atuais, resumo de avaliações e estatísticas |
-| `GET` | `/api/stats` | Métricas agregadas anônimas (sessões, duração média, alertas CVV, denúncias, temas) |
-| `GET` | `/api/sessions/export` | Exporta em JSON os resumos anônimos das sessões encerradas |
-| `POST` | `/api/join` | Entra na fila (`role`, `topic` opcional, `public_key` ECDH opcional) e tenta parear |
-| `GET` | `/api/status?user_id=...` | Consulta posição na fila, pareamento (inclui `partner_public_key`) ou encerramento |
-| `POST` | `/api/leave` | Remove participante da fila de espera antes do pareamento |
-| `POST` | `/api/typing` | Atualiza indicador efêmero de digitação (`typing: true/false`) |
-| `POST` | `/api/messages` | Envia mensagem (cifrada E2EE ou moderada/cifrada no servidor; limite anti-spam `429`) |
-| `GET` | `/api/messages` | Busca novas mensagens após `after_id`, status `partner_typing` e quem encerrou se inativa |
-| `POST` | `/api/end` | Encerra a sessão normalmente, apaga mensagens/chaves e grava resumo anônimo |
-| `POST` | `/api/report` | Encerra imediatamente por denúncia/desconforto, apaga histórico e contabiliza métrica |
-| `POST` | `/api/feedback` | Registra avaliação anônima pós-atendimento do estudante (`helped: true/false`) |
-
----
-
-## Testes Automatizados
-
-Execute toda a suíte de testes unitários e de integração (anonimato, moderação, emojis, criptografia, persistência SQLite/JSON, E2EE, rate limit, expiração por TTL, API HTTP e validação SQL das 4 migrações D1):
+## Testes
 
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+28 testes cobrindo moderação, mascaramento de dados, fila (FIFO, prioridade,
+remoção, duplicatas), cifra, apagamento (auditoria zerada), arquivo anônimo
+sem texto nem tokens, código do ouvinte, avaliação de uso único, limite de
+mensagens, expiração por inatividade/heartbeat e a API HTTP de ponta a ponta.
+
+## API HTTP
+
+O token vai no cabeçalho `X-Apoio-Token`.
+
+| Método | Rota | Uso |
+|---|---|---|
+| POST | `/api/join` | `{role, topic, urgency, listener_code}` → token, apelido, posição na fila |
+| GET | `/api/status` | estado da fila/sessão (também serve de heartbeat) |
+| POST | `/api/messages` | `{text}` → resultado da moderação |
+| GET | `/api/messages?after_id=N` | novas mensagens, digitando, alerta de risco |
+| POST | `/api/typing` | `{typing: true/false}` |
+| POST | `/api/end` / `/api/report` | encerra (ou denuncia e encerra) e apaga tudo |
+| POST | `/api/leave` | sair da fila / aba fechada |
+| POST | `/api/feedback` | `{feedback_token, helped}` (uso único) |
+| GET | `/api/health`, `/api/audit`, `/api/sessions/export` | métricas anônimas e auditoria |
+
+## Versão Cloudflare (legada)
+
+`cloudflare/worker.js`, `functions/` e `wrangler.toml` são da versão anterior
+(Pages + Functions + D1) e **não foram sincronizados** com as mudanças da v2
+(token separado do apelido, nova moderação, fila com prioridade). A versão
+oficial para avaliação é a Python. Para publicar a v2 na nuvem, o caminho mais
+simples é rodar `python main.py --host 0.0.0.0` num serviço que execute Python.
+
+## O que mudou na v2 (para quem vai continuar o projeto)
+
+- Token secreto separado do apelido; o parceiro nunca recebe o token.
+- Moderação reescrita: níveis de risco, direção do insulto, expressões figuradas, mascaramento de dados pessoais, métricas.
+- Fila `heapq` FIFO com prioridade declarada; sem pilha.
+- Armazenamento dividido em `storage.py` (sessão ativa) e `archive.py` (resumo anônimo).
+- Encerramento por inatividade, por aba fechada e retenção curta das informações de fim.
+- Frontend separado em HTML/CSS/JS, sem JS inline (CSP), acessível (foco, `aria-live`, movimento reduzido), botão Sair rápido, código e compromisso do ouvinte.
+- Testes reescritos para a nova API.
