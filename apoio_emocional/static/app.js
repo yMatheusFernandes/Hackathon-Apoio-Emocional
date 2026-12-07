@@ -32,6 +32,11 @@ const state = {
   isFetchingMessages: false,
   renderedMessageIds: new Set(),
   lastEscapeAt: 0,
+  adminToken: null,
+  adminListeners: [],
+  adminEditingId: null,
+  pendingDeleteListener: null,
+  toastTimer: null,
 };
 
 const QUICK_EXIT_URL = "https://www.google.com/";
@@ -40,9 +45,10 @@ const RISK_CRITICAL = 2;
 const $ = (id) => document.getElementById(id);
 
 /* ---------------------------------------------------------------- API --- */
-async function api(path, { method = "GET", body = null } = {}) {
+async function api(path, { method = "GET", body = null, admin = false } = {}) {
   const headers = { "Content-Type": "application/json" };
-  if (state.token) headers["X-Apoio-Token"] = state.token;
+  if (admin && state.adminToken) headers["X-Admin-Token"] = state.adminToken;
+  else if (!admin && state.token) headers["X-Apoio-Token"] = state.token;
   const res = await fetch(path, {
     method,
     headers,
@@ -83,13 +89,34 @@ function openModal(id, focusSelector) {
 }
 
 function closeModals() {
-  for (const id of ["help-modal", "report-modal", "listener-modal"]) {
+  for (const id of ["help-modal", "report-modal", "listener-modal", "admin-login-modal", "admin-delete-modal"]) {
     $(id).classList.add("hidden");
   }
+  state.pendingDeleteListener = null;
   if (lastFocusedBeforeModal && document.body.contains(lastFocusedBeforeModal)) {
     lastFocusedBeforeModal.focus();
   }
   lastFocusedBeforeModal = null;
+}
+
+function showToast(message, isError = false) {
+  const toast = $("ui-toast");
+  if (!toast) return;
+  if (state.toastTimer !== null) {
+    clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+  }
+  if (!message) {
+    toast.classList.add("hidden");
+    toast.textContent = "";
+    return;
+  }
+  toast.textContent = message;
+  toast.className = `ui-toast ${isError ? "ui-toast-error" : "ui-toast-success"}`;
+  state.toastTimer = setTimeout(() => {
+    toast.classList.add("hidden");
+    state.toastTimer = null;
+  }, 3800);
 }
 
 function toggleListenerGuide(forceExpanded) {
@@ -406,7 +433,7 @@ function toggleAmbientAudio() {
 
 /* ------------------------------------------------------------ Telas --- */
 function showScreen(screenId) {
-  for (const id of ["screen-home", "screen-queue", "screen-chat", "screen-ended"]) {
+  for (const id of ["screen-home", "screen-queue", "screen-chat", "screen-ended", "screen-admin"]) {
     $(id).classList.toggle("hidden", id !== screenId);
   }
   if (screenId === "screen-queue") {
@@ -511,7 +538,21 @@ function enterChat(data) {
   toggleEmoteBar(false);
   for (const id of ["risk-banner", "abuse-banner", "privacy-banner"]) $(id).classList.add("hidden");
   $("listener-guide").classList.toggle("hidden", state.role !== "ouvinte");
-  if (state.role === "ouvinte") toggleListenerGuide(true);
+  const permsNote = $("listener-perms-note");
+  if (state.role === "ouvinte") {
+    toggleListenerGuide(true);
+    if (data.permissions) {
+      const nameTxt = data.permissions.public_name ? "Nome público visível" : "Apelido anônimo";
+      const phoneTxt = data.permissions.censor_phone ? "Telefones censurados" : "Envio de número liberado";
+      const contactTxt = data.permissions.allow_contact_request ? "Contato externo liberado" : "Contato externo bloqueado";
+      permsNote.textContent = `Suas permissões: ${nameTxt} • ${phoneTxt} • ${contactTxt}`;
+      permsNote.classList.remove("hidden");
+    } else {
+      permsNote.classList.add("hidden");
+    }
+  } else {
+    permsNote.classList.add("hidden");
+  }
   if (state.urgency === "agora") {
     showRiskAlert(
       "Você pediu para conversar com urgência. Se estiver em perigo, ligue 188 (CVV, 24h) ou 192.",
@@ -824,7 +865,7 @@ async function listenerNext() {
   const error = await joinNetwork("ouvinte", { listenerCode: code });
   if (error) {
     resetToHome();
-    alert(error);
+    showToast(error, true);
   }
 }
 
@@ -866,8 +907,267 @@ function resetToHome() {
 function quickExit() {
   sendBeaconLeave();
   clearSessionState();
+  state.adminToken = null;
   document.body.textContent = "";
   window.location.replace(QUICK_EXIT_URL);
+}
+
+/* ------------------------------------------- Painel Administrativo (Psicóloga) */
+function openAdminPanel() {
+  if (state.adminToken) {
+    showScreen("screen-admin");
+    $("admin-title").focus();
+    loadAdminListeners();
+    return;
+  }
+  $("admin-login-error").classList.add("hidden");
+  openModal("admin-login-modal", "#admin-login-code");
+}
+
+function showAdminFeedback(message, isError = false, withToast = false) {
+  const el = $("admin-form-feedback");
+  el.textContent = message || "";
+  el.className = message
+    ? `alert-banner ${isError ? "alert-abuse" : "alert-attention"}`
+    : "hidden";
+  if (withToast && message) showToast(message, isError);
+}
+
+function generateListenerCode() {
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = new Uint8Array(6);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let suffix = "";
+  for (const b of bytes) suffix += alphabet[b % alphabet.length];
+  $("admin-listener-code").value = `ouv-${suffix}`;
+}
+
+function resetAdminForm() {
+  state.adminEditingId = null;
+  $("admin-form-title").textContent = "Cadastrar novo ouvinte";
+  $("admin-submit-btn").textContent = "Cadastrar ouvinte";
+  $("admin-cancel-edit-btn").classList.add("hidden");
+  $("admin-listener-name").value = "";
+  $("admin-listener-code").value = "";
+  $("perm-public-name").checked = false;
+  $("perm-censor-phone").checked = true;
+  $("perm-allow-contact").checked = false;
+  $("perm-active").checked = true;
+}
+
+function startEditListener(listener) {
+  state.adminEditingId = listener.id;
+  $("admin-form-title").textContent = `Editando ouvinte: ${listener.name}`;
+  $("admin-submit-btn").textContent = "Salvar alterações";
+  $("admin-cancel-edit-btn").classList.remove("hidden");
+  $("admin-listener-name").value = listener.name;
+  $("admin-listener-code").value = listener.access_code;
+  $("perm-public-name").checked = Boolean(listener.permissions.public_name);
+  $("perm-censor-phone").checked = Boolean(listener.permissions.censor_phone);
+  $("perm-allow-contact").checked = Boolean(listener.permissions.allow_contact_request);
+  $("perm-active").checked = Boolean(listener.active);
+  showAdminFeedback("");
+  $("admin-listener-name").focus();
+}
+
+function createPermBadge(text, activeStyle) {
+  const badge = document.createElement("span");
+  badge.className = `perm-badge ${activeStyle ? "perm-badge-on" : "perm-badge-off"}`;
+  badge.textContent = text;
+  return badge;
+}
+
+function renderAdminListeners() {
+  const listEl = $("admin-listeners-list");
+  const countEl = $("admin-listeners-count");
+  countEl.textContent = String(state.adminListeners.length);
+  listEl.textContent = "";
+
+  if (state.adminListeners.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "notice-box";
+    empty.textContent =
+      "Nenhum ouvinte individual cadastrado ainda. Use o formulário acima para cadastrar ouvintes, definir códigos e configurar permissões.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const listener of state.adminListeners) {
+    const card = document.createElement("div");
+    card.className = `admin-listener-card ${listener.active ? "" : "admin-listener-inactive"}`;
+
+    const top = document.createElement("div");
+    top.className = "admin-listener-top";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "admin-listener-identity";
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = listener.name;
+    const statusPill = document.createElement("span");
+    statusPill.className = `badge ${listener.active ? "status-pill-active" : "status-pill-inactive"}`;
+    statusPill.textContent = listener.active ? "Ativo" : "Desativado";
+    titleWrap.append(nameEl, statusPill);
+
+    const codeWrap = document.createElement("div");
+    codeWrap.className = "admin-code-wrap";
+    const codeLabel = document.createElement("span");
+    codeLabel.className = "muted-small";
+    codeLabel.textContent = "Código:";
+    const codeEl = document.createElement("code");
+    codeEl.className = "admin-code-pill";
+    codeEl.textContent = listener.access_code;
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-secondary btn-tiny";
+    copyBtn.textContent = "Copiar";
+    copyBtn.addEventListener("click", () => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(listener.access_code).then(() => {
+          copyBtn.textContent = "Copiado!";
+          setTimeout(() => { copyBtn.textContent = "Copiar"; }, 1400);
+        }).catch(() => {});
+      }
+    });
+    codeWrap.append(codeLabel, codeEl, copyBtn);
+
+    top.append(titleWrap, codeWrap);
+
+    const permsRow = document.createElement("div");
+    permsRow.className = "perm-badges";
+    permsRow.append(
+      createPermBadge(
+        listener.permissions.public_name ? "Nome público no chat" : "Nome anônimo (OUV-...)",
+        listener.permissions.public_name
+      ),
+      createPermBadge(
+        listener.permissions.censor_phone ? "Número censurado" : "Número liberado (sem censura)",
+        !listener.permissions.censor_phone
+      ),
+      createPermBadge(
+        listener.permissions.allow_contact_request ? "Contato externo liberado" : "Contato externo bloqueado",
+        listener.permissions.allow_contact_request
+      )
+    );
+
+    const actions = document.createElement("div");
+    actions.className = "toolbar-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-secondary btn-tiny";
+    editBtn.textContent = "Editar";
+    editBtn.addEventListener("click", () => startEditListener(listener));
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "btn btn-secondary btn-tiny";
+    toggleBtn.textContent = listener.active ? "Desativar" : "Reativar";
+    toggleBtn.addEventListener("click", () => toggleListenerActive(listener));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger btn-tiny";
+    delBtn.textContent = "Excluir";
+    delBtn.addEventListener("click", () => openDeleteListenerModal(listener));
+
+    actions.append(editBtn, toggleBtn, delBtn);
+    card.append(top, permsRow, actions);
+    listEl.appendChild(card);
+  }
+}
+
+async function loadAdminListeners() {
+  const { ok, status, data } = await api("/api/admin/listeners", { admin: true }).catch(() => ({
+    ok: false,
+    status: 0,
+    data: {},
+  }));
+  if (status === 403) {
+    state.adminToken = null;
+    showScreen("screen-home");
+    openModal("admin-login-modal", "#admin-login-code");
+    return;
+  }
+  if (!ok) {
+    showAdminFeedback(data.error || "Não foi possível carregar os ouvintes.", true);
+    return;
+  }
+  state.adminListeners = data.listeners || [];
+  renderAdminListeners();
+}
+
+async function toggleListenerActive(listener) {
+  const { ok, status, data } = await api("/api/admin/listeners/update", {
+    method: "POST",
+    admin: true,
+    body: { id: listener.id, active: !listener.active },
+  }).catch(() => ({ ok: false, status: 0, data: {} }));
+  if (status === 403) {
+    state.adminToken = null;
+    showScreen("screen-home");
+    openModal("admin-login-modal", "#admin-login-code");
+    return;
+  }
+  if (!ok) {
+    showAdminFeedback(data.error || "Erro ao atualizar status do ouvinte.", true, true);
+    return;
+  }
+  showAdminFeedback(`Ouvinte "${listener.name}" ${!listener.active ? "reativado" : "desativado"}.`, false, true);
+  await loadAdminListeners();
+}
+
+function openDeleteListenerModal(listener) {
+  state.pendingDeleteListener = listener;
+  $("admin-delete-message").textContent =
+    `Deseja excluir o cadastro de "${listener.name}" (código: ${listener.access_code})?`;
+  openModal("admin-delete-modal", "#confirm-delete-listener-btn");
+}
+
+async function confirmDeleteListener() {
+  const listener = state.pendingDeleteListener;
+  if (!listener) return;
+  const btn = $("confirm-delete-listener-btn");
+  btn.disabled = true;
+  btn.textContent = "Excluindo...";
+  try {
+    const { ok, status, data } = await api("/api/admin/listeners/delete", {
+      method: "POST",
+      admin: true,
+      body: { id: listener.id },
+    }).catch(() => ({ ok: false, status: 0, data: {} }));
+    closeModals();
+    if (status === 403) {
+      state.adminToken = null;
+      showScreen("screen-home");
+      openModal("admin-login-modal", "#admin-login-code");
+      return;
+    }
+    if (!ok) {
+      showAdminFeedback(data.error || "Erro ao excluir ouvinte.", true, true);
+      return;
+    }
+    if (state.adminEditingId === listener.id) resetAdminForm();
+    showAdminFeedback(`Cadastro de "${listener.name}" excluído.`, false, true);
+    await loadAdminListeners();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Excluir cadastro";
+  }
+}
+
+async function adminLogout() {
+  if (state.adminToken) {
+    await api("/api/admin/logout", { method: "POST", admin: true, body: {} }).catch(() => {});
+  }
+  state.adminToken = null;
+  state.adminListeners = [];
+  resetAdminForm();
+  showAdminFeedback("");
+  resetToHome();
 }
 
 /* ------------------------------------------------------------ Eventos --- */
@@ -879,13 +1179,18 @@ const ACTIONS = {
   "select-topic": (el) => selectTopic(el.dataset.topic),
   "join-student": async (el) => {
     const error = await joinNetwork("estudante", { urgency: el.dataset.urgency });
-    if (error) alert(error);
+    if (error) showToast(error, true);
   },
   "open-listener": () => {
     $("listener-error").classList.add("hidden");
     openModal("listener-modal", "#listener-code");
   },
   "toggle-stats": (el) => toggleStatsPanel(el),
+  "open-admin": openAdminPanel,
+  "confirm-delete-listener": confirmDeleteListener,
+  "admin-logout": adminLogout,
+  "admin-generate-code": generateListenerCode,
+  "admin-cancel-edit": () => { resetAdminForm(); showAdminFeedback(""); },
   "toggle-breathing": toggleBreathing,
   "toggle-audio": toggleAmbientAudio,
   "leave-queue": leaveQueue,
@@ -938,6 +1243,71 @@ $("listener-form").addEventListener("submit", async (event) => {
   codeInput.value = "";
   for (const box of document.querySelectorAll("#listener-form input[type=checkbox]")) box.checked = false;
   $("listener-modal").classList.add("hidden");
+});
+
+$("admin-login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const codeInput = $("admin-login-code");
+  const errorBox = $("admin-login-error");
+  errorBox.classList.add("hidden");
+  const { ok, data } = await api("/api/admin/login", {
+    method: "POST",
+    body: { admin_code: codeInput.value },
+  }).catch(() => ({ ok: false, data: { error: "Falha de conexão com o servidor." } }));
+  if (!ok) {
+    errorBox.textContent = data.error || "Código inválido.";
+    errorBox.classList.remove("hidden");
+    return;
+  }
+  codeInput.value = "";
+  state.adminToken = data.admin_token;
+  closeModals();
+  resetAdminForm();
+  showAdminFeedback("");
+  showScreen("screen-admin");
+  $("admin-title").focus();
+  await loadAdminListeners();
+});
+
+$("admin-listener-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const payload = {
+    name: $("admin-listener-name").value,
+    access_code: $("admin-listener-code").value,
+    active: $("perm-active").checked,
+    permissions: {
+      public_name: $("perm-public-name").checked,
+      censor_phone: $("perm-censor-phone").checked,
+      allow_contact_request: $("perm-allow-contact").checked,
+    },
+  };
+  const isEditing = Boolean(state.adminEditingId);
+  if (isEditing) payload.id = state.adminEditingId;
+
+  const { ok, status, data } = await api(
+    isEditing ? "/api/admin/listeners/update" : "/api/admin/listeners",
+    { method: "POST", admin: true, body: payload }
+  ).catch(() => ({ ok: false, status: 0, data: { error: "Falha de conexão." } }));
+
+  if (status === 403) {
+    state.adminToken = null;
+    showScreen("screen-home");
+    openModal("admin-login-modal", "#admin-login-code");
+    return;
+  }
+  if (!ok) {
+    showAdminFeedback(data.error || "Não foi possível salvar o ouvinte.", true, true);
+    return;
+  }
+  resetAdminForm();
+  showAdminFeedback(
+    isEditing
+      ? `Alterações salvas para "${data.listener.name}".`
+      : `Ouvinte "${data.listener.name}" cadastrado com sucesso!`,
+    false,
+    true
+  );
+  await loadAdminListeners();
 });
 
 // Fechar a aba encerra a conversa na hora (o parceiro é avisado).

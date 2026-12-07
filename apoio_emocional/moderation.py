@@ -35,6 +35,7 @@ from enum import IntEnum
 
 from .config import CVV_PHONE, CVV_URL, SAMU_PHONE
 from .identity import UserRole
+from .listeners import ListenerPermissions
 from .privacy_filter import CONTACT_REQUEST_BLOCK_MESSAGE, PRIVACY_NOTICE, scan_personal_data
 
 # --------------------------------------------------------------------------- #
@@ -372,7 +373,12 @@ def alert_for(level: RiskLevel, *, is_author: bool, viewer_role: UserRole | None
     return CVV_ALERT_MESSAGE if level is RiskLevel.CRITICO else ATTENTION_SUPPORT_MESSAGE
 
 
-def moderate_message(text: str, sender_role: UserRole | None = None) -> ModerationResult:
+def moderate_message(
+    text: str,
+    sender_role: UserRole | None = None,
+    *,
+    permissions: ListenerPermissions | None = None,
+) -> ModerationResult:
     """Analisa uma mensagem e decide se ela é entregue, mascarada ou bloqueada."""
     stripped = text.strip()
     if not stripped:
@@ -383,11 +389,22 @@ def moderate_message(text: str, sender_role: UserRole | None = None) -> Moderati
             feedback_message=EMPTY_MESSAGE_FEEDBACK,
         )
 
-    privacy = scan_personal_data(stripped)
+    is_listener = sender_role is UserRole.OUVINTE
+    censor_phone = permissions.censor_phone if (is_listener and permissions is not None) else True
+    censor_self_name = (not permissions.public_name) if (is_listener and permissions is not None) else True
+    allow_contact_request = (
+        permissions.allow_contact_request if (is_listener and permissions is not None) else False
+    )
+
+    privacy = scan_personal_data(
+        stripped,
+        censor_phone=censor_phone,
+        censor_self_name=censor_self_name,
+    )
     normalized = normalize_text(stripped)
     risk_level = assess_risk(normalized, stripped)
 
-    if sender_role is UserRole.OUVINTE and privacy.contact_request:
+    if is_listener and privacy.contact_request and not allow_contact_request:
         return ModerationResult(
             allowed=False,
             abuse_kind=AbuseKind.ABSOLUTO,

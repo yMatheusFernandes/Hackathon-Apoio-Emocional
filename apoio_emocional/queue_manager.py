@@ -31,6 +31,7 @@ from .identity import (
     parse_role,
     topic_label,
 )
+from .listeners import ListenerPermissions, ListenerRegistry
 from .moderation import ModerationResult, RiskLevel, alert_for, moderate_message
 from .pairing_queue import PairingQueue, Urgency
 from .storage import ActiveSessionStore, SessionRecord, StoredMessage
@@ -67,6 +68,10 @@ class InvalidFeedbackTokenError(SupportNetworkError):
     """Avaliação sem token válido ou já usada."""
 
 
+class AdminNotAuthorizedError(SupportNetworkError):
+    """Credencial administrativa ausente, inválida ou expirada."""
+
+
 class EndReason(str, Enum):
     """Motivos de encerramento de uma sessão."""
 
@@ -84,6 +89,7 @@ class JoinResult:
     participant: AnonymousParticipant
     session: SessionRecord | None
     queue_position: int | None
+    permissions: ListenerPermissions | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,8 @@ class _ParticipantState:
     typing_until: float = 0.0
     sent_at: deque[float] = field(default_factory=deque)
     ended: _EndedInfo | None = None
+    listener_permissions: ListenerPermissions = field(default_factory=ListenerPermissions)
+    listener_id: str | None = None
 
 
 def public_message(message: StoredMessage, viewer_token: str) -> dict[str, Any]:
@@ -141,6 +149,7 @@ class SupportNetworkManager:
         self,
         store: ActiveSessionStore | None = None,
         archive: AnonymousArchive | None = None,
+        listeners: ListenerRegistry | None = None,
         *,
         inactivity_timeout: float = config.INACTIVITY_TIMEOUT_SECONDS,
         heartbeat_timeout: float = config.HEARTBEAT_TIMEOUT_SECONDS,
@@ -148,20 +157,24 @@ class SupportNetworkManager:
         rate_limit: int = config.MESSAGE_RATE_LIMIT,
         rate_window: float = config.MESSAGE_RATE_WINDOW_SECONDS,
         listener_code: str = config.LISTENER_ACCESS_CODE,
+        admin_code: str = config.PSYCHOLOGIST_ADMIN_CODE,
     ) -> None:
         self.store = store if store is not None else ActiveSessionStore()
         self.archive = archive if archive is not None else AnonymousArchive()
+        self.listeners = listeners if listeners is not None else ListenerRegistry()
         self._inactivity_timeout = inactivity_timeout
         self._heartbeat_timeout = heartbeat_timeout
         self._ended_retention = ended_retention
         self._rate_limit = rate_limit
         self._rate_window = rate_window
         self._listener_code = listener_code
+        self._admin_code = admin_code
         self._lock = threading.RLock()
         self._people: dict[str, _ParticipantState] = {}
         self._student_queue = PairingQueue()
         self._listener_queue = PairingQueue()
         self._feedback_tokens: dict[str, float] = {}
+        self._admin_tokens: dict[str, float] = {}
 
     # ------------------------------------------------------------------ #
     # Entrada na rede
@@ -175,17 +188,38 @@ class SupportNetworkManager:
     ) -> JoinResult:
         """Cria um participante anônimo, coloca-o na fila e tenta parear."""
         resolved_role = parse_role(role)
-        if resolved_role is UserRole.OUVINTE and not self._listener_code_ok(listener_code):
-            raise ListenerNotAuthorizedError(
-                "Código de ouvinte inválido. Peça o código à coordenação do projeto."
-            )
-        participant = generate_anonymous_participant(resolved_role)
+        listener_permissions = ListenerPermissions()
+        listener_id: str | None = None
+        custom_alias: str | None = None
+
+        if resolved_role is UserRole.OUVINTE:
+            profile = self.listeners.find_by_code(listener_code)
+            if profile is not None:
+                if not profile.active:
+                    raise ListenerNotAuthorizedError(
+                        "Seu código de ouvinte está desativado. Procure a psicóloga responsável."
+                    )
+                listener_permissions = profile.permissions
+                listener_id = profile.listener_id
+                if listener_permissions.public_name:
+                    custom_alias = profile.name
+            elif not self._listener_code_ok(listener_code):
+                raise ListenerNotAuthorizedError(
+                    "Código de ouvinte inválido. Peça o código à coordenação do projeto."
+                )
+
+        participant = generate_anonymous_participant(resolved_role, custom_alias=custom_alias)
         with self._lock:
             self.cleanup()
             queue = self._queue_for(resolved_role)
             if len(queue) >= config.MAX_QUEUE_SIZE:
                 raise QueueFullError("A fila está cheia no momento. Tente novamente em instantes.")
-            self._people[participant.token] = _ParticipantState(participant, normalize_topic(topic))
+            self._people[participant.token] = _ParticipantState(
+                participant,
+                normalize_topic(topic),
+                listener_permissions=listener_permissions,
+                listener_id=listener_id,
+            )
             # Ouvintes não declaram urgência: só o estudante sabe o quanto precisa falar.
             queue.push(participant.token, urgency if resolved_role is UserRole.ESTUDANTE else Urgency.NORMAL)
             session = self._try_pair()
@@ -194,6 +228,7 @@ class SupportNetworkManager:
                 participant=participant,
                 session=session if in_this_session else None,
                 queue_position=None if in_this_session else queue.position(participant.token),
+                permissions=listener_permissions if resolved_role is UserRole.OUVINTE else None,
             )
 
     def _listener_code_ok(self, code: str | None) -> bool:
@@ -241,7 +276,9 @@ class SupportNetworkManager:
                 return {"status": "unknown"}
             state.last_seen = time.monotonic()
             me = state.participant
-            base = {"alias": me.alias, "role": me.role.value}
+            base: dict[str, Any] = {"alias": me.alias, "role": me.role.value}
+            if me.role is UserRole.OUVINTE:
+                base["permissions"] = state.listener_permissions.to_dict()
             if state.ended is not None:
                 return {**base, "status": "ended", **self._ended_payload(state.ended)}
             if state.session_id is not None:
@@ -320,7 +357,10 @@ class SupportNetworkManager:
             session = self._active_session(state)
             self._check_rate_limit(state)
             state.typing_until = 0.0
-            moderation = moderate_message(text, state.participant.role)
+            permissions = (
+                state.listener_permissions if state.participant.role is UserRole.OUVINTE else None
+            )
+            moderation = moderate_message(text, state.participant.role, permissions=permissions)
             if not moderation.allowed:
                 return SendResult(moderation, None)
             stored = self.store.save_message(
@@ -461,11 +501,91 @@ class SupportNetworkManager:
             for feedback_token, expires_at in list(self._feedback_tokens.items()):
                 if expires_at <= now:
                     del self._feedback_tokens[feedback_token]
+            for admin_token, expires_at in list(self._admin_tokens.items()):
+                if expires_at <= now:
+                    del self._admin_tokens[admin_token]
+
+    # ------------------------------------------------------------------ #
+    # Painel administrativo da psicóloga
+    # ------------------------------------------------------------------ #
+    def admin_login(self, admin_code: str | None) -> str:
+        """Autentica a psicóloga e emite um token administrativo efêmero."""
+        expected = self._admin_code.encode("utf-8")
+        provided = str(admin_code or "").strip().encode("utf-8")
+        if not expected or not hmac.compare_digest(provided, expected):
+            raise AdminNotAuthorizedError("Código administrativo inválido.")
+        token = secrets.token_urlsafe(32)
+        with self._lock:
+            self.cleanup()
+            self._admin_tokens[token] = time.monotonic() + config.ADMIN_SESSION_TTL_SECONDS
+        return token
+
+    def admin_logout(self, admin_token: str | None) -> None:
+        with self._lock:
+            self._admin_tokens.pop(str(admin_token or "").strip(), None)
+
+    def _require_admin(self, admin_token: str | None) -> None:
+        token = str(admin_token or "").strip()
+        with self._lock:
+            expires_at = self._admin_tokens.get(token)
+            now = time.monotonic()
+            if expires_at is None or expires_at <= now:
+                self._admin_tokens.pop(token, None)
+                raise AdminNotAuthorizedError("Sessão administrativa expirada ou não autenticada.")
+            self._admin_tokens[token] = now + config.ADMIN_SESSION_TTL_SECONDS
+
+    def admin_list_listeners(self, admin_token: str | None) -> list[dict[str, Any]]:
+        self._require_admin(admin_token)
+        return [item.to_dict() for item in self.listeners.list_listeners()]
+
+    def admin_create_listener(
+        self,
+        admin_token: str | None,
+        *,
+        name: str,
+        access_code: str,
+        permissions: dict[str, Any] | ListenerPermissions | None = None,
+        active: bool = True,
+    ) -> dict[str, Any]:
+        self._require_admin(admin_token)
+        created = self.listeners.create_listener(
+            name=name,
+            access_code=access_code,
+            permissions=permissions,
+            active=active,
+        )
+        return created.to_dict()
+
+    def admin_update_listener(
+        self,
+        admin_token: str | None,
+        listener_id: str,
+        *,
+        name: str | None = None,
+        access_code: str | None = None,
+        permissions: dict[str, Any] | ListenerPermissions | None = None,
+        active: bool | None = None,
+    ) -> dict[str, Any]:
+        self._require_admin(admin_token)
+        updated = self.listeners.update_listener(
+            listener_id,
+            name=name,
+            access_code=access_code,
+            permissions=permissions,
+            active=active,
+        )
+        return updated.to_dict()
+
+    def admin_delete_listener(self, admin_token: str | None, listener_id: str) -> bool:
+        self._require_admin(admin_token)
+        return self.listeners.delete_listener(listener_id)
 
     def close(self) -> None:
         """Apaga tudo o que estiver ativo (usado ao desligar o servidor)."""
         with self._lock:
             self._people.clear()
             self._feedback_tokens.clear()
+            self._admin_tokens.clear()
             self.store.close()
             self.archive.close()
+            self.listeners.close()

@@ -15,6 +15,7 @@ ACTIVE_DB_PATH = ":memory:"
 # Apenas resumos estatísticos anônimos (sem texto nem identificadores) vão para o disco.
 DEFAULT_ARCHIVE_DB_PATH = Path("data/arquivo_anonimo.db")
 DEFAULT_JSON_DIR = Path("data/sessions")
+DEFAULT_LISTENERS_DB_PATH = Path("data/ouvintes.db")
 
 # --- Tempos (segundos) ------------------------------------------------------
 INACTIVITY_TIMEOUT_SECONDS = 30 * 60   # sessão sem mensagens por 30 min é apagada
@@ -23,6 +24,7 @@ INACTIVITY_TIMEOUT_SECONDS = 30 * 60   # sessão sem mensagens por 30 min é apa
 HEARTBEAT_TIMEOUT_SECONDS = 120
 TYPING_INDICATOR_SECONDS = 6           # duração do aviso "está digitando..."
 ENDED_META_RETENTION_SECONDS = 5 * 60  # por quanto tempo lembramos "quem encerrou"
+ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60  # sessão do painel da psicóloga
 
 # --- Limites anti-abuso -----------------------------------------------------
 MESSAGE_RATE_LIMIT = 8                 # mensagens...
@@ -31,10 +33,11 @@ MAX_QUEUE_SIZE = 200                   # teto de pessoas esperando (evita inunda
 MAX_MESSAGE_LENGTH = 1000
 MAX_REQUEST_BODY_BYTES = 16_384
 
-# --- Ouvinte autorizado -----------------------------------------------------
-# Código que a coordenação entrega aos ouvintes voluntários. Não identifica ninguém:
-# todos os ouvintes usam o mesmo código. Troque-o pela variável de ambiente.
+# --- Ouvinte autorizado e Painel da Psicóloga -------------------------------
+# Código geral entregue pela coordenação (mantido por compatibilidade).
+# Cada ouvinte também pode ter código e permissões individuais no painel admin.
 LISTENER_ACCESS_CODE = os.environ.get("APOIO_CODIGO_OUVINTE", "ouvinte2026")
+PSYCHOLOGIST_ADMIN_CODE = os.environ.get("APOIO_CODIGO_PSICOLOGA", "psicologa2026")
 
 # --- Canais de ajuda (referência obrigatória do enunciado) ------------------
 CVV_PHONE = "188"

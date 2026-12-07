@@ -70,15 +70,22 @@ def _mask_urls(text: str) -> str:
     return _URL.sub(replace, text)
 
 
-def scan_personal_data(text: str) -> PrivacyScan:
+def scan_personal_data(
+    text: str,
+    *,
+    censor_phone: bool = True,
+    censor_self_name: bool = True,
+) -> PrivacyScan:
     """Mascara dados pessoais e indica se houve pedido de contato externo."""
     masked = _EMAIL.sub(CONTACT_PLACEHOLDER, text)
     masked = _mask_urls(masked)
     masked = _SOCIAL_HANDLE.sub(CONTACT_PLACEHOLDER, masked)
     masked = _CPF.sub(CONTACT_PLACEHOLDER, masked)
-    masked = _PHONE.sub(CONTACT_PLACEHOLDER, masked)
-    masked = _LONG_NUMBER.sub(CONTACT_PLACEHOLDER, masked)
-    masked = _SELF_NAME.sub(lambda m: f"{m.group(1)} {NAME_PLACEHOLDER}", masked)
+    if censor_phone:
+        masked = _PHONE.sub(CONTACT_PLACEHOLDER, masked)
+        masked = _LONG_NUMBER.sub(CONTACT_PLACEHOLDER, masked)
+    if censor_self_name:
+        masked = _SELF_NAME.sub(lambda m: f"{m.group(1)} {NAME_PLACEHOLDER}", masked)
     return PrivacyScan(
         masked_text=masked,
         pii_found=masked != text,

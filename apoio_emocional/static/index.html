@@ -79,6 +79,9 @@
           <button type="button" class="btn btn-secondary btn-small" data-action="toggle-stats" aria-expanded="false" aria-controls="stats-panel">
             Painel de métricas anônimas
           </button>
+          <button type="button" class="btn btn-secondary btn-small" data-action="open-admin">
+            Painel da Psicóloga
+          </button>
           <a class="link-strong" href="/api/sessions/export">Baixar JSON anônimo</a>
         </div>
       </div>
@@ -152,6 +155,7 @@
           <li><strong>Não peça contatos</strong> nem leve a conversa para outras redes.</li>
           <li><strong>Sinal de risco:</strong> mantenha a calma e incentive ligar para o <strong>CVV (188)</strong>.</li>
         </ul>
+        <div id="listener-perms-note" class="listener-perms-note hidden"></div>
       </div>
 
       <div id="risk-banner" class="alert-banner hidden" role="alert"></div>
@@ -214,6 +218,66 @@
         <button type="button" id="listener-next-btn" class="btn btn-primary hidden" data-action="listener-next">Atender próxima pessoa</button>
         <button type="button" class="btn btn-secondary" data-action="reset-home">Voltar ao início</button>
       </div>
+    </section>
+
+    <!-- TELA 5: PAINEL ADMINISTRATIVO DA PSICÓLOGA -->
+    <section id="screen-admin" class="card hidden" aria-labelledby="admin-title">
+      <div class="admin-header">
+        <div>
+          <h2 id="admin-title" tabindex="-1">Painel da Psicóloga — Ouvintes</h2>
+          <p class="muted-small">Cadastre ouvintes, códigos individuais de acesso e permissões no chat.</p>
+        </div>
+        <div class="toolbar-actions">
+          <button type="button" class="btn btn-secondary btn-small" data-action="admin-logout">Sair do painel</button>
+        </div>
+      </div>
+
+      <div class="notice-box">
+        Cada ouvinte cadastrado pode ter um código próprio e regras específicas — por exemplo, exibir seu nome público ou liberar o envio do número de telefone sem censura automática.
+      </div>
+
+      <form id="admin-listener-form" class="admin-form">
+        <h3 id="admin-form-title" class="question">Cadastrar novo ouvinte</h3>
+
+        <label for="admin-listener-name" class="field-label">Nome do ouvinte</label>
+        <input id="admin-listener-name" type="text" maxlength="60" required placeholder="Ex.: Dra. Ana Paula ou Voluntário João" />
+
+        <label for="admin-listener-code" class="field-label">Código de acesso individual</label>
+        <div class="admin-code-row">
+          <input id="admin-listener-code" type="text" maxlength="64" required autocomplete="off" placeholder="Ex.: ana2026" />
+          <button type="button" class="btn btn-secondary btn-small" data-action="admin-generate-code">Gerar código</button>
+        </div>
+
+        <fieldset class="pledge admin-perms">
+          <legend>Permissões deste ouvinte</legend>
+          <label>
+            <input id="perm-public-name" type="checkbox" />
+            <span><strong>Nome público no chat:</strong> mostra o nome cadastrado para o estudante (se desmarcado, aparece como <code>OUV-XXXXXX</code>).</span>
+          </label>
+          <label>
+            <input id="perm-censor-phone" type="checkbox" checked />
+            <span><strong>Censurar número/telefone nas mensagens:</strong> oculta telefones digitados por este ouvinte (desmarque para liberar envio de número).</span>
+          </label>
+          <label>
+            <input id="perm-allow-contact" type="checkbox" />
+            <span><strong>Permitir contato externo:</strong> autoriza o ouvinte a encaminhar ou pedir contato externo sem bloqueio automático.</span>
+          </label>
+          <label>
+            <input id="perm-active" type="checkbox" checked />
+            <span><strong>Código ativo:</strong> permite acesso à rede de escuta (desmarque para suspender).</span>
+          </label>
+        </fieldset>
+
+        <p id="admin-form-feedback" class="hidden" role="status"></p>
+
+        <div class="toolbar-actions">
+          <button type="submit" id="admin-submit-btn" class="btn btn-primary">Cadastrar ouvinte</button>
+          <button type="button" id="admin-cancel-edit-btn" class="btn btn-secondary hidden" data-action="admin-cancel-edit">Cancelar edição</button>
+        </div>
+      </form>
+
+      <h3 class="question">Ouvintes cadastrados (<span id="admin-listeners-count">0</span>)</h3>
+      <div id="admin-listeners-list" class="admin-listeners-list" aria-live="polite"></div>
     </section>
   </main>
 
@@ -287,5 +351,39 @@
       </div>
     </div>
   </div>
+  <!-- MODAL: LOGIN ADMIN DA PSICÓLOGA -->
+  <div id="admin-login-modal" class="modal-backdrop hidden" data-action="backdrop-close" role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
+    <form id="admin-login-form" class="modal-card">
+      <div class="modal-header">
+        <h2 id="admin-login-title">Painel da Psicóloga</h2>
+        <button type="button" class="btn btn-secondary btn-small" data-action="close-modals">Voltar</button>
+      </div>
+      <p class="muted">Área restrita para cadastrar ouvintes, códigos de acesso e permissões.</p>
+      <label for="admin-login-code" class="field-label">Código administrativo da psicóloga:</label>
+      <input id="admin-login-code" type="password" autocomplete="off" maxlength="128" required />
+      <p id="admin-login-error" class="form-error hidden" role="alert"></p>
+      <button type="submit" class="btn btn-primary">Entrar no painel</button>
+    </form>
+  </div>
+
+  <!-- MODAL: CONFIRMAR EXCLUSÃO DE OUVINTE -->
+  <div id="admin-delete-modal" class="modal-backdrop hidden" data-action="backdrop-close" role="dialog" aria-modal="true" aria-labelledby="admin-delete-title">
+    <div class="modal-card modal-warn">
+      <div class="modal-header">
+        <h2 id="admin-delete-title">Excluir cadastro de ouvinte</h2>
+        <button type="button" class="btn btn-secondary btn-small" data-action="close-modals">Voltar</button>
+      </div>
+      <div class="alert-banner alert-abuse">
+        <p id="admin-delete-message" class="modal-copy"></p>
+      </div>
+      <p class="muted">Este código deixará de funcionar imediatamente para novos atendimentos.</p>
+      <div class="toolbar-actions">
+        <button type="button" id="confirm-delete-listener-btn" class="btn btn-danger" data-action="confirm-delete-listener">Excluir cadastro</button>
+        <button type="button" class="btn btn-secondary" data-action="close-modals">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ui-toast" class="ui-toast hidden" role="status" aria-live="polite"></div>
 </body>
 </html>

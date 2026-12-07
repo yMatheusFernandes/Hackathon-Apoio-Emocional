@@ -79,16 +79,23 @@ def parse_role(role: UserRole | str) -> UserRole:
         raise ValueError("Papel inválido. Escolha 'estudante' ou 'ouvinte'.") from None
 
 
-def generate_anonymous_participant(role: UserRole | str) -> AnonymousParticipant:
-    """Cria um participante anônimo com token secreto e apelido público.
+def generate_anonymous_participant(
+    role: UserRole | str, custom_alias: str | None = None
+) -> AnonymousParticipant:
+    """Cria um participante com token secreto e apelido (anônimo ou nome público autorizado).
 
-    O apelido usa ``uuid`` + ``hashlib`` (sugestão do enunciado); o token usa
-    ``secrets`` porque é uma credencial e precisa ser imprevisível.
+    O apelido padrão usa ``uuid`` + ``hashlib``; o token usa ``secrets`` porque
+    é uma credencial e precisa ser imprevisível.
     """
     resolved_role = parse_role(role)
-    public_digest = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+    clean_custom = " ".join(str(custom_alias or "").strip().split())[:60]
+    if clean_custom:
+        alias = clean_custom
+    else:
+        public_digest = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        alias = f"{resolved_role.alias_prefix}-{public_digest[:6].upper()}"
     return AnonymousParticipant(
         token=secrets.token_urlsafe(32),
-        alias=f"{resolved_role.alias_prefix}-{public_digest[:6].upper()}",
+        alias=alias,
         role=resolved_role,
     )

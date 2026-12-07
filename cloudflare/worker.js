@@ -14,6 +14,8 @@
  */
 
 const DEFAULT_LISTENER_CODE = "ouvinte2026";
+const DEFAULT_ADMIN_CODE = "psicologa2026";
+const ADMIN_SESSION_TTL_SECONDS = 4 * 60 * 60;
 const CIPHER_BACKEND = "webcrypto-aes-256-gcm";
 
 const INACTIVITY_TIMEOUT_SECONDS = 30 * 60;
@@ -131,14 +133,18 @@ function maskUrls(text) {
   });
 }
 
-function scanPersonalData(text) {
+function scanPersonalData(text, { censorPhone = true, censorSelfName = true } = {}) {
   let masked = text.replace(RE_EMAIL, CONTACT_PLACEHOLDER);
   masked = maskUrls(masked);
   masked = masked.replace(RE_SOCIAL_HANDLE, CONTACT_PLACEHOLDER);
   masked = masked.replace(RE_CPF, CONTACT_PLACEHOLDER);
-  masked = masked.replace(RE_PHONE, CONTACT_PLACEHOLDER);
-  masked = masked.replace(RE_LONG_NUMBER, CONTACT_PLACEHOLDER);
-  masked = masked.replace(RE_SELF_NAME, (_, prefix) => `${prefix} ${NAME_PLACEHOLDER}`);
+  if (censorPhone) {
+    masked = masked.replace(RE_PHONE, CONTACT_PLACEHOLDER);
+    masked = masked.replace(RE_LONG_NUMBER, CONTACT_PLACEHOLDER);
+  }
+  if (censorSelfName) {
+    masked = masked.replace(RE_SELF_NAME, (_, prefix) => `${prefix} ${NAME_PLACEHOLDER}`);
+  }
   return {
     maskedText: masked,
     piiFound: masked !== text,
@@ -481,7 +487,7 @@ function alertFor(level, { isAuthor, viewerRole }) {
   return level === RISK_LEVEL.CRITICO ? CVV_ALERT_MESSAGE : ATTENTION_SUPPORT_MESSAGE;
 }
 
-function moderateMessage(text, senderRole = null) {
+function moderateMessage(text, senderRole = null, permissions = null) {
   const stripped = String(text || "").trim();
   if (!stripped) {
     return {
@@ -496,11 +502,17 @@ function moderateMessage(text, senderRole = null) {
     };
   }
 
-  const privacy = scanPersonalData(stripped);
+  const isListener = senderRole === "ouvinte";
+  const censorPhone = isListener && permissions ? Boolean(permissions.censor_phone) : true;
+  const censorSelfName = isListener && permissions ? !permissions.public_name : true;
+  const allowContactRequest =
+    isListener && permissions ? Boolean(permissions.allow_contact_request) : false;
+
+  const privacy = scanPersonalData(stripped, { censorPhone, censorSelfName });
   const normalized = normalizeText(stripped);
   let riskLevel = assessRisk(normalized, stripped);
 
-  if (senderRole === "ouvinte" && privacy.contactRequest) {
+  if (isListener && privacy.contactRequest && !allowContactRequest) {
     return {
       allowed: false,
       abuseKind: ABUSE_KIND.ABSOLUTO,
@@ -660,19 +672,24 @@ function timingSafeEqualStr(a, b) {
   return diff === 0;
 }
 
-async function generateParticipant(rawRole) {
+async function generateParticipant(rawRole, customAlias = null) {
   const role = String(rawRole || "").trim().toLowerCase();
   if (role !== "estudante" && role !== "ouvinte") {
     throw new Error("INVALID_ROLE");
   }
   const token = generateUrlSafeToken(32);
   const tokenHash = await sha256Hex(token);
-  const aliasDigest = await sha256Hex(crypto.randomUUID());
-  const prefix = role === "estudante" ? "EST" : "OUV";
+  const cleanCustom = String(customAlias || "").trim().replace(/\s+/g, " ").slice(0, 60);
+  let alias = cleanCustom;
+  if (!alias) {
+    const aliasDigest = await sha256Hex(crypto.randomUUID());
+    const prefix = role === "estudante" ? "EST" : "OUV";
+    alias = `${prefix}-${aliasDigest.slice(0, 6).toUpperCase()}`;
+  }
   return {
     token,
     user_id: tokenHash,
-    alias: `${prefix}-${aliasDigest.slice(0, 6).toUpperCase()}`,
+    alias,
     role,
   };
 }
@@ -736,6 +753,46 @@ function extractRawToken(request, body = null) {
   const headerToken = request.headers.get("X-Apoio-Token");
   const candidate = headerToken || (body && body.token) || "";
   return String(candidate).trim().slice(0, 128);
+}
+
+function extractAdminToken(request, body = null) {
+  const headerToken = request.headers.get("X-Admin-Token");
+  const candidate = headerToken || (body && body.admin_token) || "";
+  return String(candidate).trim().slice(0, 128);
+}
+
+function normalizePermissions(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  return {
+    public_name: Boolean(obj.public_name ?? false),
+    censor_phone: obj.censor_phone === undefined ? true : Boolean(obj.censor_phone),
+    allow_contact_request: Boolean(obj.allow_contact_request ?? false),
+  };
+}
+
+function mapListenerRow(row) {
+  return {
+    id: String(row.listener_id),
+    name: String(row.name),
+    access_code: String(row.access_code),
+    active: Boolean(row.active),
+    permissions: {
+      public_name: Boolean(row.public_name),
+      censor_phone: Boolean(row.censor_phone),
+      allow_contact_request: Boolean(row.allow_contact_request),
+    },
+    created_at: Number(row.created_at),
+    updated_at: Number(row.updated_at),
+  };
+}
+
+function parseListenerPermissionsJson(raw) {
+  if (!raw) return normalizePermissions(null);
+  try {
+    return normalizePermissions(JSON.parse(raw));
+  } catch (_) {
+    return normalizePermissions(null);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,6 +1135,7 @@ async function cleanupExpired(env) {
        WHERE status = 'ended' AND forget_at IS NOT NULL AND forget_at <= ?`
     ).bind(now),
     env.DB.prepare(`DELETE FROM feedback_tokens WHERE expires_at <= ?`).bind(now),
+    env.DB.prepare(`DELETE FROM admin_sessions WHERE expires_at <= ?`).bind(now),
     env.DB.prepare(`DELETE FROM rate_limits WHERE window_start < ?`).bind(now - 60),
   ]);
 }
@@ -1092,13 +1150,38 @@ async function handleJoin(request, env) {
     return jsonResponse({ error: "Papel inválido. Escolha 'estudante' ou 'ouvinte'." }, 400);
   }
 
+  let listenerPermissions = normalizePermissions(null);
+  let customAlias = null;
+
   if (rawRole === "ouvinte") {
-    const expectedCode = String(env.APOIO_CODIGO_OUVINTE ?? DEFAULT_LISTENER_CODE).trim();
-    if (expectedCode && !timingSafeEqualStr(String(data.listener_code || "").trim(), expectedCode)) {
-      return jsonResponse(
-        { error: "Código de ouvinte inválido. Peça o código à coordenação do projeto." },
-        403
-      );
+    const providedCode = String(data.listener_code || "").trim();
+    const rowsRes = await env.DB.prepare(`SELECT * FROM listeners`).all();
+    let matchedProfile = null;
+    for (const row of rowsRes.results || []) {
+      if (timingSafeEqualStr(providedCode, String(row.access_code || ""))) {
+        matchedProfile = mapListenerRow(row);
+      }
+    }
+
+    if (matchedProfile) {
+      if (!matchedProfile.active) {
+        return jsonResponse(
+          { error: "Seu código de ouvinte está desativado. Procure a psicóloga responsável." },
+          403
+        );
+      }
+      listenerPermissions = matchedProfile.permissions;
+      if (listenerPermissions.public_name) {
+        customAlias = matchedProfile.name;
+      }
+    } else {
+      const expectedCode = String(env.APOIO_CODIGO_OUVINTE ?? DEFAULT_LISTENER_CODE).trim();
+      if (expectedCode && !timingSafeEqualStr(providedCode, expectedCode)) {
+        return jsonResponse(
+          { error: "Código de ouvinte inválido. Peça o código à coordenação do projeto." },
+          403
+        );
+      }
     }
   }
 
@@ -1114,11 +1197,12 @@ async function handleJoin(request, env) {
     );
   }
 
-  const participant = await generateParticipant(rawRole);
+  const participant = await generateParticipant(rawRole, customAlias);
   const participantTopic = normalizeTopic(data.topic);
   const urgency = rawRole === "estudante" ? parseUrgency(data.urgency) : URGENCY.NORMAL;
   const now = Date.now() / 1000;
   const partnerRole = rawRole === "estudante" ? "ouvinte" : "estudante";
+  const permissionsJson = rawRole === "ouvinte" ? JSON.stringify(listenerPermissions) : null;
 
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const partner = await env.DB.prepare(
@@ -1172,8 +1256,8 @@ async function handleJoin(request, env) {
       ),
       env.DB.prepare(
         `INSERT INTO participants (
-           user_id, alias, role, status, session_id, created_at, topic, urgency, last_seen
-         ) VALUES (?, ?, ?, 'paired', ?, ?, ?, ?, ?)`
+           user_id, alias, role, status, session_id, created_at, topic, urgency, last_seen, listener_permissions
+         ) VALUES (?, ?, ?, 'paired', ?, ?, ?, ?, ?, ?)`
       ).bind(
         participant.user_id,
         participant.alias,
@@ -1182,7 +1266,8 @@ async function handleJoin(request, env) {
         now,
         participantTopic,
         urgency,
-        now
+        now,
+        permissionsJson
       ),
     ]);
 
@@ -1196,13 +1281,14 @@ async function handleJoin(request, env) {
       cipher_backend: CIPHER_BACKEND,
       topic: chosenTopic,
       topic_label: topicLabel(chosenTopic),
+      ...(rawRole === "ouvinte" ? { permissions: listenerPermissions } : {}),
     });
   }
 
   await env.DB.prepare(
     `INSERT INTO participants (
-       user_id, alias, role, status, session_id, created_at, topic, urgency, last_seen
-     ) VALUES (?, ?, ?, 'waiting', NULL, ?, ?, ?, ?)`
+       user_id, alias, role, status, session_id, created_at, topic, urgency, last_seen, listener_permissions
+     ) VALUES (?, ?, ?, 'waiting', NULL, ?, ?, ?, ?, ?)`
   )
     .bind(
       participant.user_id,
@@ -1211,7 +1297,8 @@ async function handleJoin(request, env) {
       now,
       participantTopic,
       urgency,
-      now
+      now,
+      permissionsJson
     )
     .run();
 
@@ -1232,6 +1319,7 @@ async function handleJoin(request, env) {
     queue_position: Number(posRow?.pos || 1),
     topic: participantTopic,
     topic_label: topicLabel(participantTopic),
+    ...(rawRole === "ouvinte" ? { permissions: listenerPermissions } : {}),
   });
 }
 
@@ -1243,7 +1331,7 @@ async function handleStatus(request, env) {
   const tokenHash = await sha256Hex(rawToken);
   const participant = await env.DB.prepare(
     `SELECT user_id, alias, role, status, session_id, created_at, topic, urgency,
-            ended_by_role, ended_reason, feedback_token
+            ended_by_role, ended_reason, feedback_token, listener_permissions
      FROM participants
      WHERE user_id = ?`
   )
@@ -1257,7 +1345,13 @@ async function handleStatus(request, env) {
     .bind(now, tokenHash)
     .run();
 
-  const base = { alias: participant.alias, role: participant.role };
+  const base = {
+    alias: participant.alias,
+    role: participant.role,
+    ...(participant.role === "ouvinte"
+      ? { permissions: parseListenerPermissionsJson(participant.listener_permissions) }
+      : {}),
+  };
 
   if (participant.status === "ended") {
     return jsonResponse({
@@ -1359,7 +1453,8 @@ async function loadActiveParticipantAndSession(env, rawToken) {
   }
   const tokenHash = await sha256Hex(rawToken);
   const participant = await env.DB.prepare(
-    `SELECT user_id, alias, role, status, session_id, ended_by_role, ended_reason, feedback_token
+    `SELECT user_id, alias, role, status, session_id, ended_by_role, ended_reason,
+            feedback_token, listener_permissions
      FROM participants
      WHERE user_id = ?`
   )
@@ -1449,7 +1544,11 @@ async function handlePostMessage(request, env) {
     .bind(session.session_id)
     .run();
 
-  const moderation = moderateMessage(text, participant.role);
+  const listenerPermissions =
+    participant.role === "ouvinte"
+      ? parseListenerPermissionsJson(participant.listener_permissions)
+      : null;
+  const moderation = moderateMessage(text, participant.role, listenerPermissions);
   if (!moderation.allowed) {
     return jsonResponse({
       allowed: false,
@@ -1660,6 +1759,207 @@ async function handleExport(url, env) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Painel administrativo da psicóloga (/api/admin/*)
+// ---------------------------------------------------------------------------
+async function requireAdminSession(request, env, body = null) {
+  const rawToken = extractAdminToken(request, body);
+  if (!rawToken) {
+    return jsonResponse({ error: "Sessão administrativa expirada ou não autenticada." }, 403);
+  }
+  const tokenHash = await sha256Hex(rawToken);
+  const now = Date.now() / 1000;
+  const row = await env.DB.prepare(`SELECT expires_at FROM admin_sessions WHERE token_hash = ?`)
+    .bind(tokenHash)
+    .first();
+  if (!row || Number(row.expires_at) <= now) {
+    await env.DB.prepare(`DELETE FROM admin_sessions WHERE token_hash = ?`).bind(tokenHash).run();
+    return jsonResponse({ error: "Sessão administrativa expirada ou não autenticada." }, 403);
+  }
+  await env.DB.prepare(`UPDATE admin_sessions SET expires_at = ? WHERE token_hash = ?`)
+    .bind(now + ADMIN_SESSION_TTL_SECONDS, tokenHash)
+    .run();
+  return null;
+}
+
+function validateListenerName(raw) {
+  const name = String(raw || "").trim().replace(/\s+/g, " ");
+  if (name.length < 2 || name.length > 60) {
+    return { error: "O nome do ouvinte deve ter entre 2 e 60 caracteres." };
+  }
+  return { value: name };
+}
+
+function validateListenerCode(raw) {
+  const code = String(raw || "").trim();
+  if (code.length < 3 || code.length > 64) {
+    return { error: "O código de acesso deve ter entre 3 e 64 caracteres." };
+  }
+  return { value: code };
+}
+
+async function handleAdminLogin(request, env) {
+  const data = await readJsonBody(request);
+  const expected = String(env.APOIO_CODIGO_PSICOLOGA ?? DEFAULT_ADMIN_CODE).trim();
+  const provided = String(data.admin_code || "").trim();
+  if (!expected || !timingSafeEqualStr(provided, expected)) {
+    return jsonResponse({ error: "Código administrativo inválido." }, 403);
+  }
+  const token = generateUrlSafeToken(32);
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = Date.now() / 1000 + ADMIN_SESSION_TTL_SECONDS;
+  await env.DB.prepare(`INSERT INTO admin_sessions (token_hash, expires_at) VALUES (?, ?)`)
+    .bind(tokenHash, expiresAt)
+    .run();
+  return jsonResponse({ admin_token: token });
+}
+
+async function handleAdminLogout(request, env) {
+  const data = await readJsonBody(request, false);
+  const rawToken = extractAdminToken(request, data);
+  if (rawToken) {
+    const tokenHash = await sha256Hex(rawToken);
+    await env.DB.prepare(`DELETE FROM admin_sessions WHERE token_hash = ?`).bind(tokenHash).run();
+  }
+  return jsonResponse({ ok: true });
+}
+
+async function handleAdminListListeners(request, env) {
+  const authErr = await requireAdminSession(request, env);
+  if (authErr) return authErr;
+  const rows = await env.DB.prepare(
+    `SELECT * FROM listeners ORDER BY created_at DESC, name ASC`
+  ).all();
+  return jsonResponse({ listeners: (rows.results || []).map(mapListenerRow) });
+}
+
+async function handleAdminCreateListener(request, env) {
+  const data = await readJsonBody(request);
+  const authErr = await requireAdminSession(request, env, data);
+  if (authErr) return authErr;
+
+  const nameRes = validateListenerName(data.name);
+  if (nameRes.error) return jsonResponse({ error: nameRes.error }, 400);
+  const codeRes = validateListenerCode(data.access_code);
+  if (codeRes.error) return jsonResponse({ error: codeRes.error }, 400);
+
+  const perms = normalizePermissions(data.permissions);
+  const active = data.active === undefined ? true : Boolean(data.active);
+  const listenerId = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+  const now = Date.now() / 1000;
+
+  try {
+    await env.DB.prepare(
+      `INSERT INTO listeners (
+         listener_id, name, access_code,
+         public_name, censor_phone, allow_contact_request,
+         active, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        listenerId,
+        nameRes.value,
+        codeRes.value,
+        perms.public_name ? 1 : 0,
+        perms.censor_phone ? 1 : 0,
+        perms.allow_contact_request ? 1 : 0,
+        active ? 1 : 0,
+        now,
+        now
+      )
+      .run();
+  } catch (err) {
+    if (String(err?.message || "").toLowerCase().includes("unique")) {
+      return jsonResponse({ error: "Já existe um ouvinte cadastrado com este código de acesso." }, 400);
+    }
+    throw err;
+  }
+
+  const created = await env.DB.prepare(`SELECT * FROM listeners WHERE listener_id = ?`)
+    .bind(listenerId)
+    .first();
+  return jsonResponse({ listener: mapListenerRow(created) });
+}
+
+async function handleAdminUpdateListener(request, env) {
+  const data = await readJsonBody(request);
+  const authErr = await requireAdminSession(request, env, data);
+  if (authErr) return authErr;
+
+  const listenerId = String(data.id || "").trim();
+  const current = await env.DB.prepare(`SELECT * FROM listeners WHERE listener_id = ?`)
+    .bind(listenerId)
+    .first();
+  if (!current) return jsonResponse({ error: "Ouvinte não encontrado." }, 404);
+
+  let nextName = String(current.name);
+  if ("name" in data) {
+    const nameRes = validateListenerName(data.name);
+    if (nameRes.error) return jsonResponse({ error: nameRes.error }, 400);
+    nextName = nameRes.value;
+  }
+
+  let nextCode = String(current.access_code);
+  if ("access_code" in data) {
+    const codeRes = validateListenerCode(data.access_code);
+    if (codeRes.error) return jsonResponse({ error: codeRes.error }, 400);
+    nextCode = codeRes.value;
+  }
+
+  const nextPerms =
+    data.permissions && typeof data.permissions === "object"
+      ? normalizePermissions(data.permissions)
+      : mapListenerRow(current).permissions;
+  const nextActive = "active" in data ? Boolean(data.active) : Boolean(current.active);
+  const now = Date.now() / 1000;
+
+  try {
+    await env.DB.prepare(
+      `UPDATE listeners
+       SET name = ?, access_code = ?,
+           public_name = ?, censor_phone = ?, allow_contact_request = ?,
+           active = ?, updated_at = ?
+       WHERE listener_id = ?`
+    )
+      .bind(
+        nextName,
+        nextCode,
+        nextPerms.public_name ? 1 : 0,
+        nextPerms.censor_phone ? 1 : 0,
+        nextPerms.allow_contact_request ? 1 : 0,
+        nextActive ? 1 : 0,
+        now,
+        listenerId
+      )
+      .run();
+  } catch (err) {
+    if (String(err?.message || "").toLowerCase().includes("unique")) {
+      return jsonResponse({ error: "Já existe outro ouvinte cadastrado com este código de acesso." }, 400);
+    }
+    throw err;
+  }
+
+  const updated = await env.DB.prepare(`SELECT * FROM listeners WHERE listener_id = ?`)
+    .bind(listenerId)
+    .first();
+  return jsonResponse({ listener: mapListenerRow(updated) });
+}
+
+async function handleAdminDeleteListener(request, env) {
+  const data = await readJsonBody(request);
+  const authErr = await requireAdminSession(request, env, data);
+  if (authErr) return authErr;
+
+  const listenerId = String(data.id || "").trim();
+  const res = await env.DB.prepare(`DELETE FROM listeners WHERE listener_id = ?`)
+    .bind(listenerId)
+    .run();
+  if ((res.meta?.changes || 0) === 0) {
+    return jsonResponse({ error: "Ouvinte não encontrado." }, 404);
+  }
+  return jsonResponse({ deleted: true });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1719,6 +2019,30 @@ export default {
 
       if (request.method === "POST" && pathname === "/api/feedback") {
         return await handleFeedback(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/admin/login") {
+        return await handleAdminLogin(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/admin/logout") {
+        return await handleAdminLogout(request, env);
+      }
+
+      if (request.method === "GET" && pathname === "/api/admin/listeners") {
+        return await handleAdminListListeners(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/admin/listeners") {
+        return await handleAdminCreateListener(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/admin/listeners/update") {
+        return await handleAdminUpdateListener(request, env);
+      }
+
+      if (request.method === "POST" && pathname === "/api/admin/listeners/delete") {
+        return await handleAdminDeleteListener(request, env);
       }
 
       if (pathname.startsWith("/api/")) {

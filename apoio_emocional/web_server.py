@@ -21,9 +21,11 @@ from urllib.parse import parse_qs, urlparse
 
 from . import config
 from .archive import AnonymousArchive
-from .identity import normalize_topic, topic_label
+from .identity import UserRole, normalize_topic, topic_label
+from .listeners import ListenerNotFoundError, ListenerRegistry
 from .pairing_queue import Urgency
 from .queue_manager import (
+    AdminNotAuthorizedError,
     EndReason,
     EndResult,
     InvalidFeedbackTokenError,
@@ -61,12 +63,15 @@ SECURITY_HEADERS = {
     "Cache-Control": "no-store",
 }
 TOKEN_HEADER = "X-Apoio-Token"
+ADMIN_TOKEN_HEADER = "X-Admin-Token"
 
 # Cada erro de domínio vira um status HTTP com mensagem amigável.
 ERROR_STATUS: dict[type[Exception], HTTPStatus] = {
     UnknownParticipantError: HTTPStatus.NOT_FOUND,
+    ListenerNotFoundError: HTTPStatus.NOT_FOUND,
     NotInSessionError: HTTPStatus.CONFLICT,
     ListenerNotAuthorizedError: HTTPStatus.FORBIDDEN,
+    AdminNotAuthorizedError: HTTPStatus.FORBIDDEN,
     QueueFullError: HTTPStatus.SERVICE_UNAVAILABLE,
     RateLimitError: HTTPStatus.TOO_MANY_REQUESTS,
     InvalidFeedbackTokenError: HTTPStatus.CONFLICT,
@@ -77,14 +82,26 @@ ERROR_STATUS: dict[type[Exception], HTTPStatus] = {
 class Request:
     """Dados já interpretados de uma requisição."""
 
-    def __init__(self, query: dict[str, list[str]], body: dict[str, Any], header_token: str) -> None:
+    def __init__(
+        self,
+        query: dict[str, list[str]],
+        body: dict[str, Any],
+        header_token: str,
+        admin_header_token: str = "",
+    ) -> None:
         self.query = query
         self.body = body
         self._header_token = header_token
+        self._admin_header_token = admin_header_token
 
     @property
     def token(self) -> str:
         token = self._header_token or str(self.body.get("token", ""))
+        return token.strip()[:128]
+
+    @property
+    def admin_token(self) -> str:
+        token = self._admin_header_token or str(self.body.get("admin_token", ""))
         return token.strip()[:128]
 
     def text(self, key: str, max_length: int = 64) -> str:
@@ -148,6 +165,8 @@ def route_join(manager: SupportNetworkManager, request: Request) -> dict[str, An
         "topic": normalize_topic(request.text("topic")),
         "topic_label": topic_label(normalize_topic(request.text("topic"))),
     }
+    if me.role is UserRole.OUVINTE and result.permissions is not None:
+        payload["permissions"] = result.permissions.to_dict()
     if result.session is not None:
         _, partner_alias = result.session.partner_of(me.token)
         payload.update(
@@ -208,6 +227,53 @@ def route_feedback(manager: SupportNetworkManager, request: Request) -> dict[str
     return {"summary": summary}
 
 
+def route_admin_login(manager: SupportNetworkManager, request: Request) -> dict[str, Any]:
+    token = manager.admin_login(request.text("admin_code", max_length=128))
+    return {"admin_token": token}
+
+
+def route_admin_logout(manager: SupportNetworkManager, request: Request) -> dict[str, Any]:
+    manager.admin_logout(request.admin_token)
+    return {"ok": True}
+
+
+def route_admin_list_listeners(manager: SupportNetworkManager, request: Request) -> dict[str, Any]:
+    return {"listeners": manager.admin_list_listeners(request.admin_token)}
+
+
+def route_admin_create_listener(manager: SupportNetworkManager, request: Request) -> dict[str, Any]:
+    perms = request.body.get("permissions")
+    active = bool(request.body.get("active", True))
+    listener = manager.admin_create_listener(
+        request.admin_token,
+        name=request.text("name", max_length=120),
+        access_code=request.text("access_code", max_length=128),
+        permissions=perms if isinstance(perms, dict) else None,
+        active=active,
+    )
+    return {"listener": listener}
+
+
+def route_admin_update_listener(manager: SupportNetworkManager, request: Request) -> dict[str, Any]:
+    perms = request.body.get("permissions")
+    listener = manager.admin_update_listener(
+        request.admin_token,
+        request.text("id", max_length=64),
+        name=request.text("name", max_length=120) if "name" in request.body else None,
+        access_code=request.text("access_code", max_length=128) if "access_code" in request.body else None,
+        permissions=perms if isinstance(perms, dict) else None,
+        active=bool(request.body["active"]) if "active" in request.body else None,
+    )
+    return {"listener": listener}
+
+
+def route_admin_delete_listener(manager: SupportNetworkManager, request: Request) -> dict[str, Any]:
+    deleted = manager.admin_delete_listener(request.admin_token, request.text("id", max_length=64))
+    if not deleted:
+        raise ListenerNotFoundError("Ouvinte não encontrado.")
+    return {"deleted": True}
+
+
 GET_ROUTES: dict[str, Handler] = {
     "/api/health": route_health,
     "/api/stats": route_health,
@@ -215,6 +281,7 @@ GET_ROUTES: dict[str, Handler] = {
     "/api/audit": route_audit,
     "/api/status": route_status,
     "/api/messages": route_get_messages,
+    "/api/admin/listeners": route_admin_list_listeners,
 }
 POST_ROUTES: dict[str, Handler] = {
     "/api/join": route_join,
@@ -224,6 +291,11 @@ POST_ROUTES: dict[str, Handler] = {
     "/api/end": route_end,
     "/api/report": route_report,
     "/api/feedback": route_feedback,
+    "/api/admin/login": route_admin_login,
+    "/api/admin/logout": route_admin_logout,
+    "/api/admin/listeners": route_admin_create_listener,
+    "/api/admin/listeners/update": route_admin_update_listener,
+    "/api/admin/listeners/delete": route_admin_delete_listener,
 }
 
 
@@ -279,7 +351,12 @@ def _make_handler(manager: SupportNetworkManager) -> type[BaseHTTPRequestHandler
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "Rota não encontrada."})
                     return
                 body = self._read_body() if with_body else {}
-                request = Request(parse_qs(parsed.query), body, self.headers.get(TOKEN_HEADER, ""))
+                request = Request(
+                    parse_qs(parsed.query),
+                    body,
+                    self.headers.get(TOKEN_HEADER, ""),
+                    self.headers.get(ADMIN_TOKEN_HEADER, ""),
+                )
                 payload = handler(manager, request)
                 extra = None
                 if parsed.path == "/api/sessions/export":
@@ -330,11 +407,13 @@ def run_web_server(
     port: int = 8000,
     archive_path: str | Path = config.DEFAULT_ARCHIVE_DB_PATH,
     json_dir: str | Path | None = config.DEFAULT_JSON_DIR,
+    listeners_path: str | Path = config.DEFAULT_LISTENERS_DB_PATH,
 ) -> None:
     """Inicia o servidor até Ctrl+C e apaga tudo o que estiver ativo ao sair."""
     manager = SupportNetworkManager(
         store=ActiveSessionStore(),
         archive=AnonymousArchive(archive_path, json_dir),
+        listeners=ListenerRegistry(listeners_path),
     )
     server, manager = create_server(host=host, port=port, manager=manager)
     actual_port = server.server_address[1]
@@ -343,7 +422,9 @@ def run_web_server(
     print(f" Acesse:              http://{host}:{actual_port}")
     print(" Conversas:           somente em memória (apagadas ao encerrar)")
     print(f" Arquivo estatístico: {archive_path} (sem mensagens nem identificadores)")
+    print(f" Cadastro de ouvintes:{listeners_path}")
     print(f" Código de ouvinte:   {config.LISTENER_ACCESS_CODE}  (APOIO_CODIGO_OUVINTE)")
+    print(f" Painel da psicóloga: {config.PSYCHOLOGIST_ADMIN_CODE}  (APOIO_CODIGO_PSICOLOGA)")
     print(" Abra duas abas: uma como Estudante e outra como Ouvinte.")
     print(" Pressione Ctrl+C para encerrar.")
     print("=" * 64)
